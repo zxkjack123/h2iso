@@ -717,8 +717,13 @@ def generate_column_override_lines(
     m_top = [m if m >= 1e-6 else 0.0 for m in m_top]
     m_bot = [m if m >= 1e-6 else 0.0 for m in m_bot]
 
-    # Inventory calculation for tau
-    inv = actual.get("inventory", {})
+    # Inventory calculation for tau.
+    # The two Wang 2022 result files place inventory differently: ISS-I nests it
+    # under ``actual_results.inventory``, while ISS-O keeps it beside it at
+    # ``columns.CDn.inventory``. Reading only inside ``actual_results`` made every
+    # ISS-O column fall back silently to the model default tau = 1.0 h, because
+    # ``tau > 0`` still held and no test pinned the value. Resolve both locations.
+    inv = actual.get("inventory") or col_data.get("inventory") or {}
     total_inv_grams = float(inv.get("total_grams", 0.0))
     total_feed_g_h = sum(m_top) + sum(m_bot)
     tau = total_inv_grams / max(total_feed_g_h, 1e-4) if total_inv_grams > 0 else 1.0
