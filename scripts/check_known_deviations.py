@@ -25,6 +25,37 @@ Exit codes: 0 = consistent, 1 = violation(s), 2 = input error.
 
 Design notes
 ------------
+* **Known blind vectors (2026-12-09, cross-family review).**  An adversarial
+  pass over this checker found five shapes it does not catch.  They are listed
+  here rather than left implicit, because a gate whose blind spots are
+  undocumented gets read as stronger than it is:
+
+  ==========================================  ====================================
+  shape                                       status
+  ==========================================  ====================================
+  ``from pytest import skip as _s``           not caught (skip side has no
+                                              alias tracking; the xfail side
+                                              does)
+  ``getattr(pytest, "skip")(...)``            not caught (indirection through a
+                                              computed attribute)
+  ``pytest.xfail(...)`` called at runtime     not caught (runtime API, invisible
+                                              to an AST pass) -- covered instead
+                                              by the strict-xfail rule
+  ``pytest.importorskip(...)``                **deliberately excluded**: it is
+                                              an environment probe, not a
+                                              fail-open on SUT state, and the CI
+                                              matrix job installs
+                                              ``[dev,solver]`` so it resolves.
+                                              Gauged separately: this repo has
+                                              25 such sites, and they are
+                                              invisible in ``skip=0``
+  ``import pytest.mark as m; @m.xfail(...)``  not caught (module alias)
+  ==========================================  ====================================
+
+  None of these are present in the tree as of 2026-12-09 (``pytest.skip(`` is 0,
+  the 25 ``importorskip`` sites are plain), so the gate is not vacuous today --
+  but the first, second and fifth are pure-AST fixable and should be closed
+  before this gate is cited as a guarantee rather than a check.
 * Detection is **AST-based**.  Regex over raw text produced two measured false
   positives on this repo: a module docstring that quotes
   ``@pytest.mark.xfail(strict=False)`` while banning it, and a comment on the

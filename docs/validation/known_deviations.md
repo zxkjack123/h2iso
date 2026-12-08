@@ -66,27 +66,34 @@ h2iso 的历史问题是"绿而假"，有两种形态，**机理不同、修法�
 
 表 3 fail-open skip 清零记录
 
-| 文件 | 原 skip 数 | 现存的收敛断言 | 处理方式 | 判定 |
-|---|---|---|---|---|
-| `tests/test_mesh/test_column.py` | 8 | 11 行，分布在 12 个用例 | `assert result.convergence_info["success"]`，失败信息带 IPOPT `status` | ✅ 断言有效（表 4 M2） |
-| `tests/test_mesh/test_continuation.py` | 2 | 7 行，分布在 7 个用例 | 同上，对象是 `result.final` | ✅ 断言有效（表 4 M2） |
-| `tests/test_flowsheet/test_iss_i.py` | 1 | 2 行，分布在 2 个用例 | `assert result.converged`，失败信息带 `tear_residual` | ✅ 断言有效（表 4 MUT4） |
-| **合计** | **11** | **20 行** | 全部改为硬断言，`grep -rn "pytest.skip(" tests/` 无命中 | 20 / 20 经变异证伪 |
+| 文件 | 原 skip 数 | 收敛断言 | 处理方式 | 假阳性方向（求解器真失败时会红） | 假阴性方向（求解器恒报成功时会红） |
+|---|---|---|---|---|---|
+| `tests/test_mesh/test_column.py` | 8 | 14 条 / 14 个用例 | `assert result.convergence_info["success"]`，失败信息带 IPOPT `status` | ✅ 14/14（表 4 M2） | ⚠️ 2/14（表 4 MUT2b） |
+| `tests/test_mesh/test_continuation.py` | 2 | 7 条 / 7 个用例 | 同上，对象是 `result.final` | ✅ 7/7（表 4 M2+MUT5；只用 M2 会先死在生产守卫） | ❌ 未测 |
+| `tests/test_flowsheet/test_iss_i.py` | 1 | 2 条 / 2 个用例 | `assert result.converged`，失败信息带 `tear_residual` | ✅ 2/2（表 4 MUT4） | ❌ 未测 |
+| **合计** | **11** | **23 条 / 23 个用例** | 全部改为硬断言，`grep -rn "pytest.skip(" tests/` 无命中 | ✅ 23/23 | ⚠️ 2/23 |
 
-表 4 语义变异记录（2026-12-08，三个变异各自跑一次全量相关文件）
+表 4 语义变异记录（2026-12-08，四个变异各自跑一次全量相关文件；2026-12-09 由跨家族复审纠正计数后重测）
 
 | 编号 | 变异位置 | 变异语义 | 结果 | 杀死用例 |
 |---|---|---|---|---|
-| M2 | `mesh/column.py::_convergence_info` 恒返 `{"status": "MUTATED", "success": False}` | 让求解器"永不收敛" | **KILLED** | 19 例（`test_column` 11 + `test_continuation` 8），红在断言 |
+| M2 | `mesh/column.py::_convergence_info` 恒返 `{"status": "MUTATED", "success": False}` | 让求解器"永不收敛" | **KILLED** | 22 例（`test_column` 14 + `test_continuation` 8）；其中 14 例红在断言，8 例红在生产守卫 `continuation.py:80` |
 | MUT2b | 同处改为 `"success": True` | 让求解器"永远收敛" | **KILLED** | 2 例（`test_failure_status_is_reported_not_swallowed`、`test_missing_status_is_not_a_pass`） |
 | MUT4 | `flowsheet/solver.py:159` 的 `converged = True` 改为 `False` | 让撕裂残差判据永不满足 | **KILLED** | 2 例（`TestIssISmallSolve::test_converges`、`::test_splitter_mass_conservation`） |
+| MUT5 | `mesh/continuation.py` 的 4 处 `raise RuntimeError` 变成空操作，叠加 M2 | 让失败结果穿过守卫到达断言 | **KILLED** | 7 例，全部红在断言（`test_continuation.py:64/:74/:88/:99/:117/:137/:165`），1 例通过 |
 | MUT3（作废） | 在收敛分支之后追加 `converged = False` | 不可达代码 | **不是变异** | 无；直接观测得 `converged = True`，7 次迭代，残差 `7.59e-05` |
 
-**为什么需要三个变异而不是一个。** 单个"强制失败"的变异只能证明断言在**假阳性方向**（求解器失败时测试会红）有效；它证明不了**假阴性方向**（求解器永远报成功时测试会不会红）。因此 M2 之外必须补 MUT2b：把 `success` 钉成常量 `True`，此时仍能转红的只有直接校验该函数映射关系的两个用例，其余 19 个用例全部照绿——这条正是 `TestConvergenceInfo` 存在的理由（任务有效性规则 ②：预言不得由被测实现自己算出；一个只能为真的标志不是预言）。
+**为什么需要四个变异而不是一个。** 单个"强制失败"的变异只能证明断言在**假阳性方向**（求解器失败时测试会红）有效；它证明不了**假阴性方向**（求解器永远报成功时测试会不会红）。
 
-**第 11 处（`test_iss_i.py`）在 M2 下仍然通过，原因不是断言写错，而是它走另一条路径**：flowsheet 求解器的 `converged` 是 `SequentialModularSolver` 自己在撕裂残差上判的（`src/h2iso/flowsheet/solver.py:129`、`:143`、`:159`），不经过 `mesh/column.py` 的 `_convergence_info`，所以"强制 `_convergence_info` 返回 False"这个变异**根本碰不到它**。补上针对该判据的 MUT4（把 `:159` 的赋值改成 `False`）后，`test_splitter_mass_conservation` 与 `test_converges` 同时转红，两处断言的有效性才成立。这是**变异选错覆盖面**，不是变异幸存。
+假阴性方向由 MUT2b 回答，而它的答案不好看：把 `success` 钉成常量 `True`，23 条收敛断言里只有 **2 条**还红，其余 21 条全部照绿——因为它们的形态是"断言成功为真"，一个恒真的标志让它们变成同义反复。这正是 `TestConvergenceInfo` 存在的理由（任务有效性规则 ②：预言不得由被测实现自己算出；一个只能为真的标志不是预言），也说明**假阴性方向目前只覆盖了 2/23**，其余 21 条要在这一步真正站住，需要给它们配上"能报成功也能报失败"的预言，而不是只断言 `success` 为真。
+
+假阳性方向也不是一个变异就能盖住。M2 之下 `test_continuation.py` 的 8 个用例确实变红，但红在**生产守卫**（`continuation.py:80` 抛 `RuntimeError: Base column solve failed: MUTATED`），测试自身那 7 条断言根本没执行。按测试有效性规则 ②（RED 必须红在断言上），这 8 例在 M2 下**不能算证伪**；补 MUT5（把 `continuation.py` 的 4 处 `raise RuntimeError` 变成空操作）后，7 条断言全部开火。所以表 3 的 23/23 是 M2、M2+MUT5、MUT4 三个变异合起来的结论，不是 M2 一个的。
+
+**第 11 处（`test_iss_i.py`）在 M2 下仍然通过，原因不是断言写错，而是它走另一条路径。** 两个原因叠加：① flowsheet 的 `converged` 由 `SequentialModularSolver` 自己在撕裂残差上判（`src/h2iso/flowsheet/solver.py:129`、`:143`、`:159`），不经过 `_convergence_info`；② ISS-I 三个塔的物性都配成 `peng-robinson`，走 `ColumnPR.solve`，该路径在方法内联判定 `success`，同样绕开 `_convergence_info`。补上针对 `:159` 的 MUT4 后，`test_splitter_mass_conservation` 与 `test_converges` 同时转红，两处断言的有效性才成立。这是**变异选错覆盖面**，不是变异幸存。
 
 **注意**：清零当时这 11 处**一次都没触发过**（三个文件全绿通过）。所以清零的收益不是"修好了 11 个失败"，而是"以后求解器真的不收敛时，测试不会再假装没跑"。这一点只能由表 4 的变异证明，不能由"跑绿了"证明。
+
+**计数口径的来龙去脉（2026-12-09 补记）**：本表第一稿写 M2 杀 19 例、合计"20/20 经变异证伪"，两处都是错的——19 是加入 `TestConvergenceInfo`（3 个用例）之前的中途态，真实最小 M2 是 22；"20/20"把"变红"当成了"证伪"，而其中 8 例是死在守卫上。错误由跨家族复审（GLM-5.3）指出并按上面口径重测。留在这里是因为它示范了本表最容易被误用的地方：**"测试变红了"与"测试的断言开火了"是两件事**，前者包含生产代码的守卫、异常与收集错误。
 
 
 ## 4 与测试大纲的关系
