@@ -93,8 +93,23 @@ jobs:
                   pip install -c constraints/py3.11.txt -e ".[dev,solver]"
 
             - name: Run all tests including solver (with coverage)
+              # The ledger gate reads skip=0, but `pytest.importorskip` does not
+              # count as a skip: this repo has 25 such sites, all environment
+              # probes.  In this job every probe should resolve, so a skip here
+              # means a dependency silently failed to install and part of the
+              # suite never ran.  Turn that into a failure instead of a line in
+              # a summary nobody reads.  (Cross-family review, 2026-12-09.)
               run: |
-                  pytest tests/ --tb=short --cov=h2iso --cov-report=term-missing
+                  set -o pipefail
+                  pytest tests/ --tb=short --cov=h2iso --cov-report=term-missing \
+                    | tee pytest.log
+                  status=${PIPESTATUS[0]}
+                  if grep -qE '[0-9]+ skipped' pytest.log; then
+                      echo "::error::suite reported skips; importorskip probes did not resolve"
+                      grep -E '[0-9]+ skipped' pytest.log
+                      exit 1
+                  fi
+                  exit "$status"
 
     test-wheel:
         runs-on: ubuntu-latest
