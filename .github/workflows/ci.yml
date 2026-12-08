@@ -27,6 +27,15 @@ jobs:
                   ruff check src/ tests/
                   ruff format --check src/ tests/
 
+            # The known-deviation ledger is the only thing that makes "the
+            # suite is green" a falsifiable claim.  Run it here: a gate that no
+            # scheduled job invokes is a document, not a gate (measured: this
+            # repo had zero references to the checker from any entry point).
+            - name: Known-deviation ledger gate
+              run: |
+                  python scripts/check_known_deviations.py --self-test
+                  python scripts/check_known_deviations.py --check
+
             - name: Fast test
               run: |
                   pytest tests/ \

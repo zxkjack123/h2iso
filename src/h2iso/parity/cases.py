@@ -51,6 +51,25 @@ def atom_to_species(H_g: float, D_g: float, T_g: float) -> np.ndarray:
     """Convert H/D/T mass flows (g/h) to 6-species mole fractions.
 
     Uses statistical equilibrium (random pairing) — same formula as Aspen task spec.
+
+    Returns
+    -------
+    numpy.ndarray
+        Length-6 mole fractions **in the canonical order of
+        :data:`h2iso.species.SPECIES_ORDER`
+        (``[H2, HD, HT, D2, DT, T2]``), i.e. the same layout consumed by
+        :mod:`h2iso.flowsheet.schema` and by every ``ColumnSpec``.
+
+    Notes
+    -----
+    The pairing arithmetic below naturally produces the sequence
+    ``[H2, HD, D2, HT, DT, T2]`` (D2 before HT, alphabetically convenient).
+    That is **not** the canonical order, and returning it directly silently
+    swapped the D2 and HT channels downstream (D2 landed in the HT slot and
+    vice versa) for every caller that trusted ``SPECIES_ORDER`` — including
+    ``parity.run_h2iso_iss_i``.  The reindexing is therefore explicit, and
+    ``tests/test_parity/test_cases.py::TestAtomToSpecies`` pins all six
+    channels so the swap cannot come back unnoticed.
     """
     n_H = H_g / _M_H
     n_D = D_g / _M_D
@@ -61,13 +80,15 @@ def atom_to_species(H_g: float, D_g: float, T_g: float) -> np.ndarray:
     x_H = n_H / n_total
     x_D = n_D / n_total
     x_T = n_T / n_total
-    return np.array(
-        [
-            x_H**2,  # H2
-            2 * x_H * x_D,  # HD
-            x_D**2,  # D2
-            2 * x_H * x_T,  # HT
-            2 * x_D * x_T,  # DT
-            x_T**2,  # T2
-        ]
-    )
+    # Pairing arithmetic, listed in the order it is derived (H2, HD, D2, HT, ...).
+    # The reindex below maps it onto SPECIES_ORDER = [H2, HD, HT, D2, DT, T2].
+    by_pairing = [
+        x_H**2,  # H2
+        2 * x_H * x_D,  # HD
+        x_D**2,  # D2
+        2 * x_H * x_T,  # HT
+        2 * x_D * x_T,  # DT
+        x_T**2,  # T2
+    ]
+    _PAIRING_TO_CANONICAL = (0, 1, 3, 2, 4, 5)  # canonical <- pairing
+    return np.array([by_pairing[i] for i in _PAIRING_TO_CANONICAL])

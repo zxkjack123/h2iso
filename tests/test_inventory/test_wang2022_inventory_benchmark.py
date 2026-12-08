@@ -9,6 +9,12 @@ Reference:
     hydrogen isotopes separation system of CFETR using Aspen Plus simulator",
     Fusion Engineering and Design, vol. 177 (2022) 113078.
     DOI: https://doi.org/10.1016/j.fusengdes.2022.113078
+
+Known deviations (strict xfail) are registered in ``docs/validation/known_deviations.md``.
+That ledger is the counting basis: ``skip`` count + ``xfail`` count must equal its
+row count, enforced by ``scripts/check_known_deviations.py``.  ``strict=True`` means an
+unexpected PASS (XPASS) is a FAILURE, not a silent recovery: it forces the ledger row
+to be updated instead of letting a drifted deviation masquerade as fixed.
 """
 
 from __future__ import annotations
@@ -131,7 +137,7 @@ class TestWang2022ISSIInventory:
             f"CD4 absolute difference {abs_diff:.4f} mol exceeds 0.10 mol"
         )
 
-    @pytest.mark.xfail(strict=False, reason=KNOWN_ISSUES_ISSI["CD1"])
+    @pytest.mark.xfail(strict=True, reason=KNOWN_ISSUES_ISSI["CD1"])
     def test_cd1_inventory_known_deviation(self, issi_inventory_result):
         """CD1 inventory evaluated against ref (4.86 mol, dev -76%, marked xfail due to HETP/RadFrac dispersion)."""
         cd1_inv = issi_inventory_result.columns["CD1"]
@@ -196,7 +202,7 @@ class TestWang2022ISSOInventory:
             f"CD3 inventory {cd3_inv.total_mol:.4f} mol vs ref {ref_cd3:.4f} mol (dev {dev:.2%})"
         )
 
-    @pytest.mark.xfail(strict=False, reason=KNOWN_ISSUES_ISSO["CD1"])
+    @pytest.mark.xfail(strict=True, reason=KNOWN_ISSUES_ISSO["CD1"])
     def test_isso_cd1_inventory_standard_condition(self, isso_inventory_result):
         """CD1 inventory under standard unoptimized condition (marked xfail due to trace HT breakthrough before margin control)."""
         cd1_inv = isso_inventory_result.columns["CD1"]
@@ -207,7 +213,7 @@ class TestWang2022ISSOInventory:
             f"CD1 inventory {cd1_inv.total_mol:.4f} mol vs ref {ref_cd1:.4f} mol (dev {dev:.2%})"
         )
 
-    @pytest.mark.xfail(strict=False, reason=KNOWN_ISSUES_ISSO["CD2"])
+    @pytest.mark.xfail(strict=True, reason=KNOWN_ISSUES_ISSO["CD2"])
     def test_isso_cd2_inventory_standard_condition(self, isso_inventory_result):
         """CD2 inventory under standard unoptimized condition (marked xfail due to recirculation accumulation)."""
         cd2_inv = isso_inventory_result.columns["CD2"]

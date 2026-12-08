@@ -113,9 +113,3 @@ def test_srk_invariant_to_input_composition_copy(srk, uniform_x):
     snapshot = x.copy()
     srk.kvalue(25.0, 1.0e5, x)
     np.testing.assert_array_equal(x, snapshot)
-
-
-@pytest.mark.skip(reason="No DWSIM SRK reference dataset available in repository")
-def test_srk_against_dwsim_reference():
-    """Comparison with DWSIM SRK results — skipped (no reference data)."""
-    pass

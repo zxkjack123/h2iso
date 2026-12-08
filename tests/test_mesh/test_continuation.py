@@ -96,8 +96,10 @@ class TestContinuationN:
         solver.add_step("N", target=30, n_substeps=1)
         solver.add_step("N", target=75, n_substeps=3)
         result = solver.solve(cd2_base_spec)
-        if not result.final.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.final.convergence_info["success"], (
+            "15->75 continuation must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.final.convergence_info['status']}"
+        )
 
         T = result.final.T_profile
         for j in range(len(T) - 1):
@@ -132,8 +134,10 @@ class TestContinuationN:
         solver.add_step("N", target=30, n_substeps=1)
         solver.add_step("N", target=75, n_substeps=3)
         result = solver.solve(cd2_base_spec)
-        if not result.final.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.final.convergence_info["success"], (
+            "15->75 continuation must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.final.convergence_info['status']}"
+        )
 
         F = cd2_base_spec.feed_flow
         D = cd2_base_spec.distillate_to_feed * F

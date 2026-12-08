@@ -137,8 +137,10 @@ class TestIssISmallSolve:
             continuation_substeps=0,
         )
         result = solver.solve(max_iter=30, tol=1e-3)
-        if not result.converged:
-            pytest.skip("Solve did not converge — cannot check splitter")
+        assert result.converged, (
+            "ISS-I reduced flowsheet must converge; a non-convergence is a defect in\n            the tear/solver loop, not a reason to skip the splitter check\n            (AGENTS rule 22 (1))."
+            f" tear_residual: {result.tear_residual}"
+        )
 
         cd2_bot = result.streams["CD2_bottoms"]
         e1_out = result.streams["E1_out"]

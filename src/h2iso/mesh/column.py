@@ -16,6 +16,7 @@ Column configuration:
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -94,6 +95,132 @@ class ColumnSpec:
         return [self.feed_stage]
 
 
+_CONVERGED_STATUSES = (
+    "Solve_Succeeded",
+    "Solved_To_Acceptable_Level",
+    "Feasible_Point_Found",
+)
+
+
+def _convergence_info(stats: dict) -> dict:
+    """Build the ``convergence_info`` dict recorded on a :class:`ColumnResult`.
+
+    A column that did not converge still returns a result object with a
+    (possibly meaningless) profile, so callers must branch on this dict.  In
+    particular, tests that assert physical properties of the profile have
+    historically guarded themselves with
+    ``if not success: pytest.skip(...)`` — which turned a solver failure into
+    a green suite.  The fix is on the test side (assert, do not skip); this
+    helper only makes sure the dict carries the solver's own status string so
+    a failing assertion can name it.
+    """
+    status = stats.get("return_status", "unknown")
+    return {
+        "status": status,
+        "iterations": stats.get("iter_count", -1),
+        "success": status in _CONVERGED_STATUSES,
+    }
+
+
+class NonNegativityClipWarning(UserWarning):
+    """The solver exit clamp had to repair negative mole fractions."""
+
+
+@dataclass(frozen=True)
+class ClipStats:
+    """How much of one composition matrix was clamped at the solver exit.
+
+    All fields are zero when the solver respected the ``x, y >= 0`` bounds,
+    which is the "nothing was repaired" case.  A non-empty record means the
+    delivered profile differs from the raw solver output at those entries.
+    """
+
+    clipped_count: int = 0  # number of components negative before the clamp
+    max_deficit: float = 0.0  # largest |negative value| before the clamp
+    affected_rows: int = 0  # stage rows holding >= 1 clamped component
+
+
+def _clip_nonnegative(profile: np.ndarray) -> tuple[np.ndarray, ClipStats]:
+    """Clamp negative mole fractions to ``0.0`` and report what was clamped.
+
+    IPOPT's bound handling lets a *converged* solution sit a hair below the
+    ``>= 0`` bound: ``ipopt.bound_relax_factor`` relaxes the bound by a
+    relative amount (default 1e-8) and ``constr_viol_tol`` (default 1e-4)
+    accepts that much constraint violation outright.  The resulting
+    ``-1e-14 .. -1e-6`` entries are physically impossible and poison every
+    downstream ``log(x)`` / activity-coefficient / holdup / inventory
+    integral, so the delivered profile is clamped here.
+
+    The clamp is deliberately visible rather than silent: the counts and the
+    largest deficit are returned so :class:`ColumnResult` can record them and
+    the caller can be warned.  Convergence is *not* re-judged on the clamped
+    array — this runs after the solver has already reported its status, so a
+    non-converged solve keeps reporting as non-converged.
+
+    Returns
+    -------
+    tuple[ndarray, ClipStats]
+        The clamped copy (the input is never modified in place) and the
+        record of what the clamp changed.
+    """
+    arr = np.asarray(profile, dtype=float)
+    negative = arr < 0.0
+    count = int(negative.sum())
+    if count == 0:
+        return arr, ClipStats()
+    return (
+        np.where(negative, 0.0, arr),
+        ClipStats(
+            clipped_count=count,
+            max_deficit=-float(arr.min()),
+            affected_rows=int(negative.any(axis=1).sum()),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class NonNegativityClip:
+    """Record of the non-negativity clamp applied to the delivered profiles."""
+
+    x: ClipStats = field(default_factory=ClipStats)  # x_profile
+    y: ClipStats = field(default_factory=ClipStats)  # y_profile
+
+    @property
+    def clipped_count(self) -> int:
+        """Total negative components clamped across x and y."""
+        return self.x.clipped_count + self.y.clipped_count
+
+    @property
+    def max_deficit(self) -> float:
+        """Largest |negative value| seen before the clamp."""
+        return max(self.x.max_deficit, self.y.max_deficit)
+
+    @property
+    def affected_rows(self) -> int:
+        """Stage rows touched by the clamp (x rows + y rows)."""
+        return self.x.affected_rows + self.y.affected_rows
+
+
+def _clamp_profiles(
+    x_profile: np.ndarray, y_profile: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, NonNegativityClip]:
+    """Clamp both composition matrices, warning once if anything was clamped."""
+    x_clamped, x_stats = _clip_nonnegative(x_profile)
+    y_clamped, y_stats = _clip_nonnegative(y_profile)
+    clip = NonNegativityClip(x=x_stats, y=y_stats)
+    if clip.clipped_count:  # no warning when nothing was repaired
+        warnings.warn(
+            f"column solution carries {clip.clipped_count} negative mole "
+            f"fraction(s) (max deficit {clip.max_deficit:.3e}, "
+            f"{clip.affected_rows} stage row(s)); clamped to 0.0 "
+            f"[x: {x_stats.clipped_count} in {x_stats.affected_rows} row(s), "
+            f"y: {y_stats.clipped_count} in {y_stats.affected_rows} row(s)]",
+            NonNegativityClipWarning,
+            stacklevel=3,
+        )
+    return x_clamped, y_clamped, clip
+
+
 @dataclass
 class ColumnResult:
     """Solution of the column NLP."""
@@ -106,6 +233,7 @@ class ColumnResult:
     condenser_duty: float  # W (negative = cooling)
     reboiler_duty: float  # W (positive = heating)
     convergence_info: dict = field(default_factory=dict)
+    nonnegativity_clip: NonNegativityClip = field(default_factory=NonNegativityClip)
     # Optional extras (None unless computed / specified):
     holdup_l_profile: np.ndarray | None = None  # (N,) liquid holdup [mol/stage]
     holdup_v_profile: np.ndarray | None = None  # (N,) vapor holdup [mol/stage]
@@ -480,6 +608,12 @@ class Column:
             x_prof[j, :] = w_opt[offset + 1 : offset + 1 + Nc]
             y_prof[j, :] = w_opt[offset + 1 + Nc : offset + 1 + 2 * Nc]
 
+        # Solver exit clamp: IPOPT may leave components a hair below zero.
+        # Applied before the duties so the enthalpy calls see exactly the
+        # composition that is delivered (and the convergence status, already
+        # read from ``stats``, is *not* recomputed here).
+        x_prof, y_prof, clip = _clamp_profiles(x_prof, y_prof)
+
         L, V = self._compute_flows()
 
         # Compute heat duties from enthalpy differences
@@ -506,16 +640,8 @@ class Column:
             V_profile=V,
             condenser_duty=Q_cond,
             reboiler_duty=Q_reb,
-            convergence_info={
-                "status": stats.get("return_status", "unknown"),
-                "iterations": stats.get("iter_count", -1),
-                "success": stats.get("return_status")
-                in (
-                    "Solve_Succeeded",
-                    "Solved_To_Acceptable_Level",
-                    "Feasible_Point_Found",
-                ),
-            },
+            convergence_info=_convergence_info(stats),
+            nonnegativity_clip=clip,
             murphree_eff=murphree_eff,
         )
 
@@ -664,6 +790,11 @@ class ColumnPR:
                     y_prof[j] = K_matrix[j] * x_prof[j]
                     y_prof[j] = y_prof[j] / y_prof[j].sum()
 
+                # Same solver-exit clamp as the CasADi path (the tridiagonal
+                # solve can hand back a small negative before normalisation;
+                # convergence above was judged on the raw iterate).
+                x_prof, y_prof, clip = _clamp_profiles(x_prof, y_prof)
+
                 # Heat duties from enthalpy
                 x_top = x_prof[0]
                 x_bot = x_prof[-1]
@@ -688,6 +819,7 @@ class ColumnPR:
                     V_profile=V,
                     condenser_duty=Q_cond,
                     reboiler_duty=Q_reb,
+                    nonnegativity_clip=clip,
                     convergence_info={
                         "status": "Converged",
                         "success": True,
@@ -696,6 +828,7 @@ class ColumnPR:
                 )
 
         # Did not converge
+        x_new, _, clip = _clamp_profiles(x_new, np.zeros((N, self.Nc)))
         return ColumnResult(
             T_profile=T,
             x_profile=x_new,
@@ -704,6 +837,7 @@ class ColumnPR:
             V_profile=V,
             condenser_duty=0.0,
             reboiler_duty=0.0,
+            nonnegativity_clip=clip,
             convergence_info={
                 "status": "Not converged",
                 "success": False,

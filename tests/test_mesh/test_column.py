@@ -11,13 +11,21 @@ Tests:
 from __future__ import annotations
 
 import time
+import warnings
 
 import numpy as np
 import pytest
 
 pytest.importorskip("casadi")
 
-from h2iso.mesh.column import Column, ColumnSpec
+from h2iso.mesh.column import (
+    Column,
+    ColumnSpec,
+    NonNegativityClipWarning,
+    _clamp_profiles,
+    _clip_nonnegative,
+    _convergence_info,
+)
 
 
 def _mass_balance_ok(balance: float, z_i: float, F: float) -> bool:
@@ -93,8 +101,10 @@ class TestColumnSolve:
         """Overall mass balance: F = D + B, component balance."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         spec = cd2_column_spec
         F = spec.feed_flow
@@ -123,8 +133,10 @@ class TestColumnSolve:
         """
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         spec = cd2_column_spec
         F = spec.feed_flow
@@ -171,8 +183,10 @@ class TestColumnSolve:
         """Temperature should increase from top (condenser) to bottom (reboiler)."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         T = result.T_profile
         # Allow small tolerance for adjacent stages
@@ -189,8 +203,10 @@ class TestColumnSolve:
         """
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         d2_purity = result.x_profile[0, 3]  # D2 is index 3
         assert d2_purity > 0.93, f"D2 purity = {d2_purity:.4f}, expected > 0.93"
@@ -209,8 +225,10 @@ class TestColumnSolve:
         """All x and y profiles should sum to 1."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         for j in range(cd2_column_spec.n_stages):
             np.testing.assert_allclose(result.x_profile[j].sum(), 1.0, atol=1e-6)
@@ -220,8 +238,10 @@ class TestColumnSolve:
         """All flows should be non-negative."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         assert np.all(result.L_profile >= -1e-6)
         assert np.all(result.V_profile >= -1e-6)
@@ -230,8 +250,10 @@ class TestColumnSolve:
         """Condenser duty negative (cooling), reboiler positive (heating)."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         assert result.condenser_duty < 0 or abs(result.condenser_duty) < 1e-6
         assert result.reboiler_duty > 0 or abs(result.reboiler_duty) < 1e-6
@@ -409,10 +431,214 @@ class TestColumnBoundRelaxation:
         """15-stage CD2 solve must yield non-negative x/y profiles."""
         col = Column(cd2_column_spec)
         result = col.solve()
-        if not result.convergence_info["success"]:
-            pytest.skip("Solver did not converge")
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
+            f" IPOPT status: {result.convergence_info['status']}"
+        )
 
         x_min = float(result.x_profile.min())
         y_min = float(result.y_profile.min())
         assert x_min >= 0.0, f"x_profile min={x_min:.3e} < 0.0"
         assert y_min >= 0.0, f"y_profile min={y_min:.3e} < 0.0"
+
+
+# The numbers below are hand-built, not produced by the implementation under
+# test: the clamp must report exactly the deficit that was fed in.
+_SYNTHETIC_X = np.array(
+    [
+        [0.50, 0.50, 0.00, 0.00, 0.00, 0.00],  # clean row
+        [0.60, 0.40, -1.0e-7, 0.00, 0.00, 0.00],  # one negative (the deepest)
+        [0.90, 0.10, -2.0e-9, -3.0e-8, 0.00, 0.00],  # two negatives
+    ]
+)
+_SYNTHETIC_NEG_COUNT = 3
+_SYNTHETIC_MAX_DEFICIT = 1.0e-7
+_SYNTHETIC_AFFECTED_ROWS = 2
+
+
+class TestNonNegativityClip:
+    """Solver-exit clamp: repair negative mole fractions, and say so.
+
+    Requirement: ``x_profile`` / ``y_profile`` must be ``>= 0`` when delivered,
+    the amount of repair must be readable off :class:`ColumnResult`, and a
+    warning must fire exactly when something was repaired (never when nothing
+    was).  A silent clamp would hide an IPOPT defect; a blanket clamp on clean
+    input would destroy the warning's information value.
+    """
+
+    def test_clip_helper_reports_deficit_and_rows(self):
+        """Feeding -1e-7 must clamp to 0 and report exactly that magnitude."""
+        clipped, stats = _clip_nonnegative(_SYNTHETIC_X)
+
+        assert clipped.min() >= 0.0, f"clamped profile min={clipped.min():.3e} < 0"
+        assert stats.clipped_count == _SYNTHETIC_NEG_COUNT
+        assert stats.max_deficit == pytest.approx(_SYNTHETIC_MAX_DEFICIT, rel=1e-12)
+        assert stats.affected_rows == _SYNTHETIC_AFFECTED_ROWS
+
+        # Only the negative entries changed; clean entries keep their value.
+        clean = _SYNTHETIC_X >= 0.0
+        assert np.array_equal(clipped[clean], _SYNTHETIC_X[clean])
+        # The caller's array must not be mutated in place: it is the raw solver
+        # output and may still be needed as evidence.
+        assert _SYNTHETIC_X[1, 2] == -1.0e-7
+
+    def test_clip_warning_carries_the_three_numbers(self):
+        """The warning message names count, max deficit and affected rows."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            x_clipped, _, clip = _clamp_profiles(_SYNTHETIC_X, _SYNTHETIC_X)
+
+        our = [w for w in caught if issubclass(w.category, NonNegativityClipWarning)]
+        assert len(our) == 1, (
+            f"exactly one clamp warning expected, got {len(our)}; "
+            f"recorded warnings: {[str(w.message) for w in caught]}"
+        )
+        message = str(our[0].message)
+        assert str(clip.clipped_count) in message, message
+        assert f"{_SYNTHETIC_MAX_DEFICIT:.3e}" in message, message
+        assert str(clip.affected_rows) in message, message
+        assert x_clipped.min() >= 0.0
+
+    def test_clean_profile_is_untouched_and_silent(self):
+        """An all-non-negative profile must not be clamped and must not warn."""
+        clean_x = np.array(
+            [[0.5, 0.5, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.2, 0.3, 0.4, 0.1]]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            x_out, y_out, clip = _clamp_profiles(clean_x, clean_x)
+
+        assert clip.clipped_count == 0
+        assert clip.max_deficit == 0.0
+        assert clip.affected_rows == 0
+        assert np.array_equal(x_out, clean_x), "clean entries must pass through"
+        assert np.array_equal(y_out, clean_x), "clean entries must pass through"
+        our = [w for w in caught if issubclass(w.category, NonNegativityClipWarning)]
+        assert our == [], (
+            f"no clamp warning expected, got {[str(w.message) for w in our]}"
+        )
+
+    def test_real_solve_delivers_nonnegative_normalized_profile(self, cd2_column_spec):
+        """Production CD2 solve: x >= 0, sums still 1, counts match warnings."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = Column(cd2_column_spec).solve()
+
+        assert result.convergence_info["success"], (
+            "CD2 15-stage spec must converge; a non-convergence is a solver "
+            f"defect, not a reason to skip (AGENTS rule 22 (1)). IPOPT status: "
+            f"{result.convergence_info['status']}"
+        )
+
+        x_min = float(result.x_profile.min())
+        y_min = float(result.y_profile.min())
+        assert x_min >= 0.0, f"x_profile min={x_min:.3e} < 0.0 (clamp regressed)"
+        assert y_min >= 0.0, f"y_profile min={y_min:.3e} < 0.0 (clamp regressed)"
+
+        # Normalisation is a physical constraint, not a tunable: a stage's mole
+        # fractions sum to one.  The clamp does not re-normalise, so allow the
+        # deviation it can create -- for |deficit| <= d it is at most 6*d, and
+        # the delivered sum is therefore one to six parts in 1e6 at worst.
+        sum_dev = float(np.abs(result.x_profile.sum(axis=1) - 1.0).max())
+        assert sum_dev <= 1.0e-6, (
+            f"|sum(x)-1| = {sum_dev:.3e} exceeds the 1e-6 physical tolerance; "
+            f"clip deficit was {result.nonnegativity_clip.max_deficit:.3e}"
+        )
+
+        # Contract: loud when repaired, silent when not -- the record and the
+        # warning must agree, whichever way the solver behaved.
+        our = [w for w in caught if issubclass(w.category, NonNegativityClipWarning)]
+        assert bool(our) == (result.nonnegativity_clip.clipped_count > 0), (
+            f"clipped_count={result.nonnegativity_clip.clipped_count} but "
+            f"{len(our)} clamp warning(s); a silent clamp (or a spurious "
+            "warning) is a defect"
+        )
+
+    def test_relaxed_bounds_are_clamped_not_silent(self, cd2_column_spec, monkeypatch):
+        """With IPOPT's bound relaxation on, the clamp must fire and report.
+
+        That is the real failure mode: ``bound_relax_factor`` lets a converged
+        solution sit below zero.  The raw profile is asserted to be negative
+        first, so a green run cannot come from the scenario quietly
+        disappearing.
+        """
+        import casadi
+
+        real_nlpsol = casadi.nlpsol
+
+        def spy(name, plugin, nlp, opts):
+            relaxed = dict(opts)
+            relaxed["ipopt.bound_relax_factor"] = 1e-8  # IPOPT's default
+            return real_nlpsol(name, plugin, nlp, relaxed)
+
+        monkeypatch.setattr(casadi, "nlpsol", spy)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = Column(cd2_column_spec).solve()
+
+        assert result.convergence_info["success"], (
+            "relaxed-bound CD2 solve must still converge; IPOPT status: "
+            f"{result.convergence_info['status']}"
+        )
+
+        clip = result.nonnegativity_clip
+        assert clip.clipped_count > 0, (
+            "relaxed bounds produced no negative component, so this scenario "
+            "no longer exercises the clamp; the guard is untested"
+        )
+        assert clip.max_deficit > 0.0
+        assert clip.affected_rows > 0
+
+        x_min = float(result.x_profile.min())
+        y_min = float(result.y_profile.min())
+        assert x_min >= 0.0, f"clamped x_profile min={x_min:.3e} < 0.0"
+        assert y_min >= 0.0, f"clamped y_profile min={y_min:.3e} < 0.0"
+
+        sum_dev = float(np.abs(result.x_profile.sum(axis=1) - 1.0).max())
+        assert sum_dev <= 1.0e-6, (
+            f"|sum(x)-1| = {sum_dev:.3e} exceeds 1e-6 after clamping a "
+            f"deficit of {clip.max_deficit:.3e}"
+        )
+
+        our = [w for w in caught if issubclass(w.category, NonNegativityClipWarning)]
+        assert len(our) == 1, (
+            "the clamp must warn exactly once; "
+            f"recorded: {[str(w.message) for w in caught]}"
+        )
+
+
+class TestConvergenceInfo:
+    """``_convergence_info`` must map the *solver's own* status to success.
+
+    Every convergence assertion in this file reads
+    ``result.convergence_info["success"]``, so the value must be able to come
+    out **False** — otherwise a helper hard-coded to ``True`` would make the
+    whole suite vacuously green (task-effectiveness rule ②: the oracle cannot
+    be the thing under test, and a flag that can only be truthy is not an
+    oracle).  The expected values below are IPOPT's own documented
+    ``return_status`` strings, not values derived from ``_CONVERGED_STATUSES``.
+    """
+
+    def test_success_statuses_are_recognised(self):
+        for status in (
+            "Solve_Succeeded",
+            "Solved_To_Acceptable_Level",
+            "Feasible_Point_Found",
+        ):
+            assert _convergence_info({"return_status": status})["success"] is True
+
+    def test_failure_status_is_reported_not_swallowed(self):
+        info = _convergence_info(
+            {"return_status": "Maximum_Iterations_Exceeded", "iter_count": 3000}
+        )
+        assert info["success"] is False, (
+            f"a non-converged IPOPT run must report success=False; got {info!r}"
+        )
+        assert info["status"] == "Maximum_Iterations_Exceeded"
+        assert info["iterations"] == 3000
+
+    def test_missing_status_is_not_a_pass(self):
+        """No status at all is a failure, not a default pass."""
+        assert _convergence_info({})["success"] is False
+        assert _convergence_info({})["status"] == "unknown"
