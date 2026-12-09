@@ -15,6 +15,8 @@ import time
 import numpy as np
 import pytest
 
+from _oracles import assert_column_closed
+
 pytest.importorskip("casadi")
 
 from h2iso.mesh.column import ColumnSpec
@@ -62,6 +64,7 @@ class TestContinuationN:
         solver.add_step("N", target=30, n_substeps=1)
         result = solver.solve(cd2_base_spec)
         assert result.final.convergence_info["success"]
+        assert_column_closed(result.final)
         assert len(result.final.T_profile) == 30
 
     def test_15_to_75_staged(self, cd2_base_spec):
@@ -72,6 +75,7 @@ class TestContinuationN:
         solver.add_step("N", target=75, n_substeps=1)
         result = solver.solve(cd2_base_spec)
         assert result.final.convergence_info["success"]
+        assert_column_closed(result.final)
         assert len(result.final.T_profile) == 75
 
     def test_75_stages_d2_purity(self, cd2_base_spec):
@@ -86,6 +90,7 @@ class TestContinuationN:
         solver.add_step("R", target=10.0, n_substeps=3)
         result = solver.solve(cd2_base_spec)
         assert result.final.convergence_info["success"]
+        assert_column_closed(result.final)
 
         d2_purity = result.final.x_profile[0, 3]
         assert d2_purity >= 0.999, f"D2 purity = {d2_purity:.6f}, expected ≥ 0.999"
@@ -100,6 +105,7 @@ class TestContinuationN:
             "15->75 continuation must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.final.convergence_info['status']}"
         )
+        assert_column_closed(result.final)
 
         T = result.final.T_profile
         for j in range(len(T) - 1):
@@ -115,6 +121,7 @@ class TestContinuationN:
         solver.add_step("N", target=100, n_substeps=2)
         result = solver.solve(cd2_base_spec)
         assert result.final.convergence_info["success"]
+        assert_column_closed(result.final)
         assert len(result.final.T_profile) == 100
 
     def test_solve_time_under_60s(self, cd2_base_spec):
@@ -138,6 +145,7 @@ class TestContinuationN:
             "15->75 continuation must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.final.convergence_info['status']}"
         )
+        assert_column_closed(result.final)
 
         F = cd2_base_spec.feed_flow
         D = cd2_base_spec.distillate_to_feed * F
@@ -163,3 +171,4 @@ class TestContinuationR:
         solver.add_step("R", target=10.0, n_substeps=3)
         result = solver.solve(cd2_base_spec)
         assert result.final.convergence_info["success"]
+        assert_column_closed(result.final)

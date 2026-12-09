@@ -25,22 +25,20 @@ Exit codes: 0 = consistent, 1 = violation(s), 2 = input error.
 
 Design notes
 ------------
-* **Known blind vectors (2026-12-09, cross-family review).**  An adversarial
-  pass over this checker found five shapes it does not catch.  They are listed
+* **Reviewed blind vectors (2026-12-09, cross-family review).**  An adversarial
+  pass over this checker found five shapes; three are now closed.  All are listed
   here rather than left implicit, because a gate whose blind spots are
   undocumented gets read as stronger than it is:
 
   ==========================================  ====================================
   shape                                       status
   ==========================================  ====================================
-  ``from pytest import skip as _s``           not caught (skip side has no
-                                              alias tracking; the xfail side
-                                              does)
-  ``getattr(pytest, "skip")(...)``            not caught (indirection through a
-                                              computed attribute)
-  ``pytest.xfail(...)`` called at runtime     not caught (runtime API, invisible
-                                              to an AST pass) -- covered instead
-                                              by the strict-xfail rule
+  ``from pytest import skip as _s``           caught by import/assignment aliases
+  ``getattr(pytest, "skip")(...)``            caught for imported pytest bindings
+                                              and a constant string attribute
+  ``pytest.xfail(...)`` called at runtime     not tracked: AST sees syntax, not
+                                              runtime execution/outcomes; the
+                                              strict marker rule does not cover it
   ``pytest.importorskip(...)``                **deliberately excluded**: it is
                                               an environment probe, not a
                                               fail-open on SUT state, and the CI
@@ -49,13 +47,13 @@ Design notes
                                               Gauged separately: this repo has
                                               25 such sites, and they are
                                               invisible in ``skip=0``
-  ``import pytest.mark as m; @m.xfail(...)``  not caught (module alias)
+  ``import pytest.mark as m; @m.xfail(...)``  caught by Import.asname (R02);
+                                              m.skip is caught by R01
   ==========================================  ====================================
 
-  None of these are present in the tree as of 2026-12-09 (``pytest.skip(`` is 0,
-  the 25 ``importorskip`` sites are plain), so the gate is not vacuous today --
-  but the first, second and fifth are pure-AST fixable and should be closed
-  before this gate is cited as a guarantee rather than a check.
+  This is not a runtime evaluator: dynamic attribute names, rebinding/shadowing,
+  arbitrary alias dataflow, local imports and dynamically generated tests remain
+  outside scope. Legacy suffix-based direct-call detection is retained unchanged.
 * Detection is **AST-based**.  Regex over raw text produced two measured false
   positives on this repo: a module docstring that quotes
   ``@pytest.mark.xfail(strict=False)`` while banning it, and a comment on the
@@ -214,6 +212,54 @@ def _is_skip_target(dotted: str) -> bool:
     return False
 
 
+def _pytest_bindings(tree: ast.Module) -> dict[str, str]:
+    """Resolve explicit module-level pytest imports, not name lookalikes."""
+    bindings: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in {"pytest", "pytest.mark"}:
+                    bindings[alias.asname or "pytest"] = (
+                        alias.name if alias.asname else "pytest"
+                    )
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                bindings[alias.asname or alias.name] = f"pytest.{alias.name}"
+    return bindings
+
+
+def _pytest_target(node: ast.AST, bindings: dict[str, str]) -> str:
+    """Canonical dotted target, including a literal getattr on imported pytest."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) == 2
+        and not node.keywords
+        and isinstance(node.args[0], ast.Name)
+        and bindings.get(node.args[0].id) == "pytest"
+        and isinstance(node.args[1], ast.Constant)
+        and isinstance(node.args[1].value, str)
+    ):
+        return f"pytest.{node.args[1].value}"
+    dotted = _dotted(node)
+    root, sep, rest = dotted.partition(".")
+    return bindings.get(root, root) + sep + rest
+
+
+def _skip_alias_names(tree: ast.Module, bindings: dict[str, str]) -> set[str]:
+    """Use the xfail module-assignment alias pattern for skip as well."""
+    aliases = {name for name, target in bindings.items() if target == "pytest.skip"}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and _is_skip_target(
+            _pytest_target(node.value, bindings)
+        ):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    aliases.add(tgt.id)
+    return aliases
+
+
 def find_fail_open_skips() -> list[tuple[str, int, str]]:
     global TESTS_DIR
     """Return [(relpath, lineno, description)] for every test-disabling construct."""
@@ -223,16 +269,23 @@ def find_fail_open_skips() -> list[tuple[str, int, str]]:
         if tree is None:
             continue
         owner = _test_owner(tree)
+        bindings = _pytest_bindings(tree)
+        aliases = _skip_alias_names(tree, bindings)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _is_skip_target(_dotted(node.func)):
-                dotted = _dotted(node.func)
+            if isinstance(node, ast.Call) and (
+                _is_skip_target(_pytest_target(node.func, bindings))
+                or _dotted(node.func) in aliases
+            ):
+                dotted = _pytest_target(node.func, bindings)
                 kind = "永久 skip 装饰器" if "mark.skip" in dotted else "跳过调用"
                 hits.append(
                     (_rel(path), node.lineno, f"{kind} {_subtree_src(node)[:90]}")
                 )
-            elif isinstance(node, ast.Attribute) and _is_skip_target(_dotted(node)):
+            elif isinstance(node, ast.Attribute) and _is_skip_target(
+                _pytest_target(node, bindings)
+            ):
                 # bare @pytest.mark.skip -- no parentheses, defaults apply.
-                if "mark.skip" in _dotted(node):
+                if "mark.skip" in _pytest_target(node, bindings):
                     hits.append(
                         (_rel(path), node.lineno, "裸 @pytest.mark.skip 装饰器")
                     )
@@ -326,9 +379,10 @@ def find_conditional_skips() -> tuple[
 def _xfail_alias_names(tree: ast.Module) -> set[str]:
     """Module-level aliases bound to ``pytest.mark.xfail`` (e.g. ``xf = ...``)."""
     aliases: set[str] = set()
+    bindings = _pytest_bindings(tree)
     for node in tree.body:
         if isinstance(node, ast.Assign):
-            if _dotted(node.value).endswith("mark.xfail"):
+            if _pytest_target(node.value, bindings).endswith("mark.xfail"):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name):
                         aliases.add(tgt.id)
@@ -368,11 +422,12 @@ def find_xfail_markers() -> tuple[list[dict], list[dict]]:
             continue
         rel = _rel(path)
         aliases = _xfail_alias_names(tree)
+        bindings = _pytest_bindings(tree)
 
         def _record(dec: ast.AST, test: str, form: str) -> None:
             call = dec if isinstance(dec, ast.Call) else None
             target = call.func if call is not None else dec
-            if not _is_xfail_target(_dotted(target), aliases):
+            if not _is_xfail_target(_pytest_target(target, bindings), aliases):
                 return
             strict, label = _strict_of(call)
             row = {
@@ -714,6 +769,80 @@ def self_test() -> int:
             if tok.startswith("R") and tok[1:].isdigit():
                 out.add(tok)
         return out
+
+    # Real corpus, not a synthetic test body: change only imports/probe/markers
+    # in the Wang inventory benchmark; retain test names, assertions and prose.
+    corpus = (
+        REPO_ROOT / "tests/test_inventory/test_wang2022_inventory_benchmark.py"
+    ).read_text(encoding="utf-8")
+    probe = 'pytest.importorskip("casadi")'
+    assert corpus.count(probe) == 1, "real corpus environment probe changed"
+    assert corpus.count("@pytest.mark.xfail(") == 3, "real corpus markers changed"
+    identities = {
+        "TestWang2022ISSIInventory::test_cd1_inventory_known_deviation",
+        "TestWang2022ISSOInventory::test_isso_cd1_inventory_standard_condition",
+        "TestWang2022ISSOInventory::test_isso_cd2_inventory_standard_condition",
+    }
+    corpus_cases = [
+        ("from_skip", "from pytest import skip as _s", '_s("casadi")', True),
+        (
+            "from_probe",
+            "from pytest import importorskip as _s",
+            '_s("casadi")',
+            False,
+        ),
+        ("getattr_skip", "", 'getattr(pytest, "skip")("casadi")', True),
+        ("getattr_probe", "", 'getattr(pytest, "importorskip")("casadi")', False),
+        ("getattr_alias", "import pytest as p", 'getattr(p, "skip")("casadi")', True),
+        ("getattr_other", "import other as p", 'getattr(p, "skip")("casadi")', False),
+        ("getattr_dynamic", 'attr = "skip"', 'getattr(pytest, attr)("casadi")', False),
+        ("assignment_skip", "_s = pytest.skip", '_s("casadi")', True),
+    ]
+    for name, binding, replacement, want_skip in corpus_cases:
+        source = corpus.replace(probe, binding + "\n" + replacement)
+        with _with_fixture({"inventory.py": source}, _ledger_doc([])) as f:
+            with _in_dir(f.tests):
+                skips = find_fail_open_skips()
+                _, problems = _run_in(f.tests, f.ledger)
+            expected = (
+                {("tests/inventory.py", source.splitlines().index(replacement) + 1)}
+                if want_skip
+                else set()
+            )
+            assert {(p, line) for p, line, _ in skips} == expected, name
+            assert ("R01" in _ids(problems)) == want_skip, name
+            _expect(f"corpus-{name}", True, "")
+
+    for name, module, marker, want_xfail, want_skip in (
+        ("mark_xfail", "pytest.mark", "xfail", True, False),
+        ("mark_other", "other", "xfail", False, False),
+        ("mark_skip", "pytest.mark", "skip", False, True),
+        ("mark_slow", "pytest.mark", "slow", False, False),
+    ):
+        source = corpus.replace(
+            "import pytest\n", f"import pytest\nimport {module} as m\n"
+        )
+        source = source.replace("@pytest.mark.xfail(", f"@m.{marker}(")
+        source = source.replace("strict=True", "strict=False")
+        with _with_fixture({"inventory.py": source}, _ledger_doc([])) as f:
+            with _in_dir(f.tests):
+                markers, bad = find_xfail_markers()
+                skips = find_fail_open_skips()
+                _, problems = _run_in(f.tests, f.ledger)
+            expected_ids = identities if want_xfail else set()
+            assert {m["test"] for m in markers} == expected_ids, name
+            assert {m["test"] for m in bad} == expected_ids, name
+            assert ("R02" in _ids(problems)) == want_xfail, name
+            assert ("R01" in _ids(problems)) == want_skip, name
+            expected_lines = {
+                i
+                for i, line in enumerate(source.splitlines(), 1)
+                if line.strip().startswith("@m.skip(")
+            }
+            assert {(p, line) for p, line, _ in skips} == {
+                ("tests/inventory.py", line) for line in expected_lines
+            }, name
+            _expect(f"corpus-{name}", True, "")
 
     # ---- R01: every disabling spelling -----------------------------------
     r01_cases = {

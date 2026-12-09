@@ -68,10 +68,10 @@ h2iso 的历史问题是"绿而假"，有两种形态，**机理不同、修法�
 
 | 文件 | 原 skip 数 | 收敛断言 | 处理方式 | 假阳性方向（求解器真失败时会红） | 假阴性方向（求解器恒报成功时会红） |
 |---|---|---|---|---|---|
-| `tests/test_mesh/test_column.py` | 8 | 14 条 / 14 个用例 | `assert result.convergence_info["success"]`，失败信息带 IPOPT `status` | ✅ 14/14（表 4 M2） | ⚠️ 2/14（表 4 MUT2b） |
-| `tests/test_mesh/test_continuation.py` | 2 | 7 条 / 7 个用例 | 同上，对象是 `result.final` | ✅ 7/7（表 4 M2+MUT5；只用 M2 会先死在生产守卫） | ❌ 未测 |
-| `tests/test_flowsheet/test_iss_i.py` | 1 | 2 条 / 2 个用例 | `assert result.converged`，失败信息带 `tear_residual` | ✅ 2/2（表 4 MUT4） | ❌ 未测 |
-| **合计** | **11** | **23 条 / 23 个用例** | 全部改为硬断言，`grep -rn "pytest.skip(" tests/` 无命中 | ✅ 23/23 | ⚠️ 2/23 |
+| `tests/test_mesh/test_column.py` | 8 | 14 条 / 14 个用例 | `assert result.convergence_info["success"]`，失败信息带 IPOPT `status` | ✅ 14/14（表 4 M2） | **11/14**（表 4 MUT6-flow）；组成变异 11/14。余 3 例是 `TestConvergenceInfo` 状态映射，无 `ColumnResult`，结构性无输出侧预言 |
+| `tests/test_mesh/test_continuation.py` | 2 | 7 条 / 7 个用例 | 同上，对象是 `result.final` | ✅ 7/7（表 4 M2+MUT5；只用 M2 会先死在生产守卫） | **7/7**（MUT6-flow）；组成变异 7/7 |
+| `tests/test_flowsheet/test_iss_i.py` | 1 | 2 条 / 2 个用例 | `assert result.converged`，失败信息带 `tear_residual` | ✅ 2/2（表 4 MUT4） | **0/2**（MUT6-flow）；组成变异 2/2——见下方「ISS-I 的物料侧判定缺口」 |
+| **合计** | **11** | **23 条 / 23 个用例** | 全部改为硬断言，`grep -rn "pytest.skip(" tests/` 无命中 | ✅ 23/23 | **18/23**（MUT6-flow）；组成变异 **20/23** |
 
 表 4 语义变异记录（2026-12-08，四个变异各自跑一次全量相关文件；2026-12-09 由跨家族复审纠正计数后重测）
 
@@ -81,11 +81,36 @@ h2iso 的历史问题是"绿而假"，有两种形态，**机理不同、修法�
 | MUT2b | 同处改为 `"success": True` | 让求解器"永远收敛" | **KILLED** | 2 例（`test_failure_status_is_reported_not_swallowed`、`test_missing_status_is_not_a_pass`） |
 | MUT4 | `flowsheet/solver.py:159` 的 `converged = True` 改为 `False` | 让撕裂残差判据永不满足 | **KILLED** | 2 例（`TestIssISmallSolve::test_converges`、`::test_splitter_mass_conservation`） |
 | MUT5 | `mesh/continuation.py` 的 4 处 `raise RuntimeError` 变成空操作，叠加 M2 | 让失败结果穿过守卫到达断言 | **KILLED** | 7 例，全部红在断言（`test_continuation.py:64/:74/:88/:99/:117/:137/:165`），1 例通过 |
+| MUT6-flow | 返回数据扰动：倒数第二级液相流量 `L[N-2] × 1.01`，`success` 恒 `True` | 解有错但报成功（假阴性方向） | **KILLED** | **18/23**，全部红在 `tests/_oracles.py:41` 的物料闭合断言 |
+| MUT6-comp | 同上改组成：`x[N-2,:] × 1.01`（破坏归一化） | 解有错但报成功 | **KILLED** | **20/23**，红在 `tests/_oracles.py:18` |
+| MUT6-xfer | 倒数第二级最大组分减 0.01、次大组分加 0.01（**保持归一**） | 归一但组分错位，最难抓 | **KILLED** | **18/23**，红在 `tests/_oracles.py:41` |
 | MUT3（作废） | 在收敛分支之后追加 `converged = False` | 不可达代码 | **不是变异** | 无；直接观测得 `converged = True`，7 次迭代，残差 `7.59e-05` |
 
 **为什么需要四个变异而不是一个。** 单个"强制失败"的变异只能证明断言在**假阳性方向**（求解器失败时测试会红）有效；它证明不了**假阴性方向**（求解器永远报成功时测试会不会红）。
 
-假阴性方向由 MUT2b 回答，而它的答案不好看：把 `success` 钉成常量 `True`，23 条收敛断言里只有 **2 条**还红，其余 21 条全部照绿——因为它们的形态是"断言成功为真"，一个恒真的标志让它们变成同义反复。这正是 `TestConvergenceInfo` 存在的理由（任务有效性规则 ②：预言不得由被测实现自己算出；一个只能为真的标志不是预言），也说明**假阴性方向目前只覆盖了 2/23**，其余 21 条要在这一步真正站住，需要给它们配上"能报成功也能报失败"的预言，而不是只断言 `success` 为真。
+假阴性方向由 MUT2b 回答，而它的答案不好看：把 `success` 钉成常量 `True`，23 条收敛断言里只有 **2 条**还红，其余 21 条全部照绿——因为它们的形态是"断言成功为真"，一个恒真的标志让它们变成同义反复。这正是 `TestConvergenceInfo` 存在的理由（任务有效性规则 ②：预言不得由被测实现自己算出；一个只能为真的标志不是预言）。
+
+2026-12-09 给 21 例补了**输出侧预言**（`tests/_oracles.py`：每级相归一化 + 末级无进料时的再沸器组分闭合），假阴性方向升到 **18/23**（MUT6-flow，全部红在断言上，无一条靠 `AttributeError`/`KeyError` 或生产守卫）。**但这必须说清两件事**：
+
+1. **18/23 不是 MUT2b 那个变异从 2/23 升上来的**。MUT2b 只改成功标志、解仍然正确，物理预言本来就不该拒绝它——它仍然是 2/23，而这是**正确**结果，不是缺口。18/23 是换了一个故障模型（解有错却报成功）之后的结果，两者分母相同、语义不同，不许合并叙述。
+2. 剩下 5 例 SURVIVED 各有明确原因：3 例是 `TestConvergenceInfo` 的状态映射单测，根本不调用 `solve`、不产生 `ColumnResult`，没有输出侧可预言的对象（结构性，不是漏测）；2 例是 ISS-I，见下。
+
+**ISS-I 的物料侧判定缺口（2026-12-09 实测，未判定项）。** 表 3 里 ISS-I 那两例的假阴性成绩是 **0/2**——不是测试写错，而是原解就没通过再沸器闭合。父级独立复核（脚本 `verify_pr_rootcause.py`、`verify_eos.py`、`verify_shift.py`，在 `/home/gw/work/p0-falseneg-20261209/`）在**单塔同构算例**（N=10、进料第 5 级、F=30 mol/h、R=8、D/F=0.3333）上对比两条求解路径：
+
+| 量 | SOUERS 路径 | peng-robinson 路径（ISS-I 走这条） |
+|---|---|---|
+| 内部级组分闭合残差（相对 `L[i-2]`，非进料级） | **1.3e-16**（机器精度） | **1e-2 ~ 2.3e-1** |
+| 报告 `L[-1]` | `20.001` = B（塔底产品） | `109.992`，而 B = `20.001` |
+| 末级四种候选约定（`L[-1]=B` / `B=L[-1]−V[-1]` / `B=L[-2]−V[-1]` / 汽相配平） | 第一种闭合到 `1.7e-14` | 全部 **≥1.6e-1** |
+| `y` 与 `K(T,x)·x` 的一致性 | 未测（另路径） | 逐级差 `3e-4 ~ 7e-3`，而 `Σy` 报 `1.000000000000`、`Σ(K·x)` 在 `0.982 ~ 1.003` |
+
+即：PR 路径返回的 `(L, V, x, y, T)` **不满足该路径声称已收敛的逐级物料方程**，且 `x` 与 `y` 不是同一组 `(T, K)` 的产物；SOUERS 路径在同一检查下闭合到机器精度，说明检查公式本身没错。**根因未判定**——候选是「解后重新归一化 `y`」「`x`/`y` 数组配对错位」「`L[-1]` 两种含义混用」，三者都还没被区分开。因此本表**不写**"ISS-I 原解物料不闭合"这类定性结论，只登记为：
+
+> **unverified：PR 路径返回量的报告约定与该路径的求解方程不一致，根因未定；影响面是否波及 ISS-I 的基准复现未定。**
+
+这也解释了为什么 ISS-I 两例只接归一化预言：归一化是**独立于约定**的量（`Σx=Σy=1` 与 `L[-1]` 含义无关），在 PR 路径上仍然可信；物料侧在本表里留空，不许用"放宽容差让它绿"来补。补齐顺序：先定约定（查 `ColumnPR.solve` 的 `_extract_result` 与 `_compute_flows` 是否同源），再谈该例的假阴性覆盖。
+
+**量级自检（表 4 全部变异）**：流量与残差单位均为 mol/h，容差 `1e-4 × |L[N-2]|` 来自 `test_column.py` 模块既有的"物料闭合 < 0.01%"验收规格（不是从实测残差反推）。正常 mesh 解最大组分残差 `2.84e-14 ~ 4.86e-8 mol/h`，容差 `5.56e-2 ~ 1.01e-1 mol/h`，正常解比容差低 6 个量级以上；flow 变异后残差 `2.45 ~ 7.29 mol/h`，最小检出裕量 **44 倍**（约 1.64 个数量级，不是"多个整数阶"）。组成变异使 `Σx − 1 = 1e-2`，比 `1e-6` 容差高 4 个量级。
 
 假阳性方向也不是一个变异就能盖住。M2 之下 `test_continuation.py` 的 8 个用例确实变红，但红在**生产守卫**（`continuation.py:80` 抛 `RuntimeError: Base column solve failed: MUTATED`），测试自身那 7 条断言根本没执行。按测试有效性规则 ②（RED 必须红在断言上），这 8 例在 M2 下**不能算证伪**；补 MUT5（把 `continuation.py` 的 4 处 `raise RuntimeError` 变成空操作）后，7 条断言全部开火。所以表 3 的 23/23 是 M2、M2+MUT5、MUT4 三个变异合起来的结论，不是 M2 一个的。
 

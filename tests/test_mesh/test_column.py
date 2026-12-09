@@ -16,6 +16,8 @@ import warnings
 import numpy as np
 import pytest
 
+from _oracles import assert_column_closed
+
 pytest.importorskip("casadi")
 
 from h2iso.mesh.column import (
@@ -96,6 +98,7 @@ class TestColumnSolve:
         assert result.convergence_info["success"], (
             f"IPOPT failed: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
     def test_mass_conservation(self, cd2_column_spec):
         """Overall mass balance: F = D + B, component balance."""
@@ -105,6 +108,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         spec = cd2_column_spec
         F = spec.feed_flow
@@ -137,6 +141,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         spec = cd2_column_spec
         F = spec.feed_flow
@@ -187,6 +192,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         T = result.T_profile
         # Allow small tolerance for adjacent stages
@@ -207,6 +213,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         d2_purity = result.x_profile[0, 3]  # D2 is index 3
         assert d2_purity > 0.93, f"D2 purity = {d2_purity:.4f}, expected > 0.93"
@@ -229,6 +236,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         for j in range(cd2_column_spec.n_stages):
             np.testing.assert_allclose(result.x_profile[j].sum(), 1.0, atol=1e-6)
@@ -242,6 +250,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         assert np.all(result.L_profile >= -1e-6)
         assert np.all(result.V_profile >= -1e-6)
@@ -254,6 +263,7 @@ class TestColumnSolve:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         assert result.condenser_duty < 0 or abs(result.condenser_duty) < 1e-6
         assert result.reboiler_duty > 0 or abs(result.reboiler_duty) < 1e-6
@@ -435,6 +445,7 @@ class TestColumnBoundRelaxation:
             "CD2 15-stage spec must converge; a non-convergence is a defect in the\n            solver, not a reason to skip the assertion (AGENTS rule 22 (1))."
             f" IPOPT status: {result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         x_min = float(result.x_profile.min())
         y_min = float(result.y_profile.min())
@@ -529,6 +540,7 @@ class TestNonNegativityClip:
             f"defect, not a reason to skip (AGENTS rule 22 (1)). IPOPT status: "
             f"{result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         x_min = float(result.x_profile.min())
         y_min = float(result.y_profile.min())
@@ -581,6 +593,7 @@ class TestNonNegativityClip:
             "relaxed-bound CD2 solve must still converge; IPOPT status: "
             f"{result.convergence_info['status']}"
         )
+        assert_column_closed(result)
 
         clip = result.nonnegativity_clip
         assert clip.clipped_count > 0, (
