@@ -47,6 +47,15 @@ Design notes
                                               Gauged separately: this repo has
                                               25 such sites, and they are
                                               invisible in ``skip=0``
+  ``vars(pytest)["skip"](...)`` (also        **not caught** (cross-family review
+  ``getattr(pytest, name)`` with a           WARN 2026-12-09): subscript/mapping
+  computed name, ``globals()[...]``)         access.  Closing it needs name
+                                              inference, not a syntax match; a
+                                              checker that guessed would trade a
+                                              documented gap for a false sense of
+                                              coverage.  Tracked here so the gap
+                                              is visible, not so it can be
+                                              quoted as "gated"
   ``import pytest.mark as m; @m.xfail(...)``  caught by Import.asname (R02);
                                               m.skip is caught by R01
   ==========================================  ====================================
