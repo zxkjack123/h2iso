@@ -709,6 +709,7 @@ class ColumnPR:
 
         # Initial x: uniform for first iteration, then updated
         x_current = np.tile(np.ones(self.Nc) / self.Nc, (N, 1))
+        x_prev = None  # last iterate; nothing to compare against on pass 1
 
         for it in range(self.max_iter):
             # --- Step 1: Compute K-values (PR or Souers) ---
@@ -728,35 +729,49 @@ class ColumnPR:
                         K_matrix[j, i] = Psat * phi_corr / P
 
             # --- Step 2: Tridiagonal solve for liquid composition x ---
+            #
+            # Row j of the component balance (total condenser on stage 1,
+            # partial reboiler on stage N):
+            #
+            #   L[j-1]*x[j-1] - (L[j] + V[j]*K[j])*x[j] + V[j+1]*K[j+1]*x[j+1]
+            #       = -F*z  (feed on stage j)
+            #
+            # _tridiag_solve expects (sub, diag, sup, rhs): sub[j] multiplies
+            # x[j-1], sup[j] multiplies x[j+1].  The first row has no sub
+            # entry and the last row has no sup entry; Thomas never reads
+            # sub[0] or sup[N-1], so filling them with each other's values
+            # silently drops the only off-diagonal term of both end rows --
+            # and both end compositions then fall back to the uniform
+            # placeholder after normalisation.
             x_new = np.zeros((N, self.Nc))
             for i in range(self.Nc):
                 K = K_matrix[:, i]
-                A_j = np.zeros(N)
-                B_j = np.zeros(N)
-                C_j = np.zeros(N)
+                sub_j = np.zeros(N)  # multiplies x[j-1]
+                diag_j = np.zeros(N)
+                sup_j = np.zeros(N)  # multiplies x[j+1]
                 d_j = np.zeros(N)
 
                 for j in range(N):
                     if j == 0:  # condenser
-                        A_j[j] = V[1] * K[1]
-                        B_j[j] = -(L[0] + D)
-                        C_j[j] = 0.0
+                        sub_j[j] = 0.0  # no x[-1]
+                        diag_j[j] = -(L[0] + D)
+                        sup_j[j] = V[1] * K[1]
                         d_j[j] = 0.0
                     elif j < N - 1:
-                        A_j[j] = V[j + 1] * K[j + 1]
-                        B_j[j] = -(L[j] + V[j] * K[j])
-                        C_j[j] = L[j - 1] if j == 0 else L[j - 1]
+                        sub_j[j] = L[j - 1]
+                        diag_j[j] = -(L[j] + V[j] * K[j])
+                        sup_j[j] = V[j + 1] * K[j + 1]
                         d_j[j] = 0.0
                         if j == Nf:
                             d_j[j] = -F * z[i]
                     else:  # reboiler
-                        A_j[j] = 0.0
-                        B_j[j] = -(V[j] * K[j] + B)
-                        C_j[j] = L[j - 1]
+                        sub_j[j] = L[j - 1]
+                        diag_j[j] = -(V[j] * K[j] + B)
+                        sup_j[j] = 0.0  # no x[N]
                         d_j[j] = 0.0
 
                 # Thomas algorithm
-                x_new[:, i] = _tridiag_solve(A_j, B_j, C_j, d_j)
+                x_new[:, i] = _tridiag_solve(sub_j, diag_j, sup_j, d_j)
 
             # Normalize x per stage
             for j in range(N):
@@ -773,14 +788,17 @@ class ColumnPR:
             T_new = np.zeros(N)
             for j in range(N):
                 x_j = x_new[j]
-                # Solve Σ K_i(T) * x_i = 1 for T
-                T_new[j] = _bubble_temperature(T[j], x_j, P, self.spec.eos, K_matrix[j])
+                # Solve Σ K_i(T, x_j) * x_j,i = 1 for T, with this stage's
+                # composition (not an average or a placeholder).
+                T_new[j] = _bubble_temperature(T[j], x_j, P, self.spec.eos)
 
             # --- Step 4: Check convergence ---
             dT = np.abs(T - T_new).max()
-            dx = np.abs(x_new - self._x if hasattr(self, "_x") else x_new).max()
+            # Compare against the previous iterate; on the first pass there is
+            # none, so dx must not be able to report "already converged".
+            dx = np.inf if x_prev is None else np.abs(x_new - x_prev).max()
             T = T_new
-            self._x = x_new.copy()
+            x_prev = x_new
 
             if dT < self.tol and dx < self.tol:
                 # Converged: compute outputs
@@ -789,6 +807,12 @@ class ColumnPR:
                 for j in range(N):
                     y_prof[j] = K_matrix[j] * x_prof[j]
                     y_prof[j] = y_prof[j] / y_prof[j].sum()
+
+                # CMO: the liquid leaving the reboiler is the bottoms product.
+                # This matches Column.solve / _compute_flows ("L[N-1]
+                # represents B"), so callers see one convention on both paths.
+                L_out = L.copy()
+                L_out[-1] = B
 
                 # Same solver-exit clamp as the CasADi path (the tridiagonal
                 # solve can hand back a small negative before normalisation;
@@ -815,7 +839,7 @@ class ColumnPR:
                     T_profile=T,
                     x_profile=x_prof,
                     y_profile=y_prof,
-                    L_profile=L,
+                    L_profile=L_out,
                     V_profile=V,
                     condenser_duty=Q_cond,
                     reboiler_duty=Q_reb,
@@ -829,11 +853,13 @@ class ColumnPR:
 
         # Did not converge
         x_new, _, clip = _clamp_profiles(x_new, np.zeros((N, self.Nc)))
+        L_out = L.copy()
+        L_out[-1] = B  # same L[-1] = B convention as the converged return
         return ColumnResult(
             T_profile=T,
             x_profile=x_new,
             y_profile=np.zeros((N, self.Nc)),
-            L_profile=L,
+            L_profile=L_out,
             V_profile=V,
             condenser_duty=0.0,
             reboiler_duty=0.0,
@@ -856,7 +882,9 @@ def _tridiag_solve(a, b, c, d):
     d_prime[0] = d[0] / b[0] if abs(b[0]) > 1e-15 else 0.0
 
     for i in range(1, n):
-        denom = b[i] - a[i] * c_prime[i - 1] if i < len(c_prime) else b[i]
+        # The sub-diagonal term a[i]*c_prime[i-1] must be eliminated on every
+        # row, including the last one (where c_prime[i] is not stored).
+        denom = b[i] - a[i] * c_prime[i - 1]
         if abs(denom) < 1e-15:
             denom = 1e-15
         if i < n - 1:
@@ -871,14 +899,21 @@ def _tridiag_solve(a, b, c, d):
     return x
 
 
-def _bubble_temperature(T_guess, x, P, eos, K_old):
-    """Solve Σ K_i(T) * x_i = 1 for T using Newton iteration."""
+def _bubble_temperature(T_guess, x, P, eos):
+    """Solve Σ K_i(T, x) * x_i = 1 for T using Newton iteration.
+
+    ``x`` is the composition of the stage whose bubble point is wanted.  For
+    the PR path it must be passed to the fugacity calculation as well: K is a
+    function of the liquid composition through the mixing rules, so evaluating
+    it at a placeholder mixture solves a different equation than the one whose
+    root is being reported.
+    """
     T = T_guess
     for _ in range(10):
         if eos == "peng-robinson":
             from h2iso.vle.peng_robinson import kvalue as k_fn
 
-            K = np.asarray(k_fn(T, P, np.ones(6) / 6))
+            K = np.asarray(k_fn(T, P, x))
         else:
             from h2iso.vle.quantum import fugacity_correction
             from h2iso.vle.souers import pvap
@@ -890,7 +925,7 @@ def _bubble_temperature(T_guess, x, P, eos, K_old):
         f = np.sum(K * x) - 1.0
         dT = 0.05
         if eos == "peng-robinson":
-            K_plus = np.asarray(k_fn(T + dT, P, np.ones(6) / 6))
+            K_plus = np.asarray(k_fn(T + dT, P, x))
         else:
             K_plus = np.zeros(6)
             for i, sp in enumerate(SPECIES_ORDER):
