@@ -179,3 +179,72 @@ class TestLegacyFormatPreserved:
         # the alternative exists and carries the same core quantities
         assert "Col.T_init[1]=" in override
         assert "Col.Q_cond=" in override
+
+
+class TestExportCarriesTheOutletBoundary:
+    """The exported ``V_init`` / ``L_init`` must carry the *solver's* boundary values.
+
+    `test_column_pr.py` asserts the boundary physics (``V[0]=0``, ``L[-1]=B``) on
+    the solver's own result object.  Without this class a mutation that flipped
+    ``V[0]`` back to ``V_T`` would only break that one file: every export and
+    Modelica test would stay green, because they all assert shape and presence,
+    never values.  The hard-coded numbers below come from the specification
+    (``R*D``, ``F-D``), not from a profile the solver computed.
+    """
+
+    # Specification only: 10 stages, feed 5, F=30, R=8, D/F=1/3.
+    _SPEC = dict(
+        n_stages=10,
+        feed_stage=5,
+        feed_flow=30.0,
+        reflux_ratio=8.0,
+        distillate_to_feed=0.3333,
+        pressure=101325.0,
+        eos="peng-robinson",
+    )
+
+    @staticmethod
+    def _solved():
+        from h2iso.mesh.column import Column, ColumnSpec
+
+        z = np.array([0.02, 0.02, 0.01, 0.90, 0.03, 0.02])
+        z /= z.sum()
+        return Column(
+            ColumnSpec(**TestExportCarriesTheOutletBoundary._SPEC, feed_composition=z)
+        ).solve()
+
+    @staticmethod
+    def _vec_from(script: str, name: str) -> list[float]:
+        match = re.search(rf'{re.escape(name)}", "\{{([^}}]*)\}}"\);', script)
+        assert match, f"{name} not found in the generated init script"
+        return [float(tok) for tok in match.group(1).split(",")]
+
+    def test_init_script_v_init_starts_at_zero(self):
+        result = self._solved()
+        script = generate_init_script(result, "Pkg.Col")
+        values = self._vec_from(script, "Pkg.Col.V_init")
+
+        spec = self._SPEC
+        D = spec["distillate_to_feed"] * spec["feed_flow"]
+        L_R = spec["reflux_ratio"] * D
+        B = spec["feed_flow"] - D
+
+        assert len(values) == spec["n_stages"]
+        # Total condenser: no vapour leaves stage 0 upward.
+        assert values[0] == pytest.approx(0.0, abs=1e-9), (
+            f"exported V_init starts at {values[0]!r}, not 0"
+        )
+        # Its inlet is the reflux plus the distillate.
+        assert values[1] == pytest.approx(L_R + D, rel=1e-6)
+
+        liquid = self._vec_from(script, "Pkg.Col.L_init")
+        assert liquid[0] == pytest.approx(L_R, rel=1e-6)
+        assert liquid[-1] == pytest.approx(B, rel=1e-6)
+
+    def test_override_file_v_init_starts_at_zero(self):
+        from h2iso.codegen.modelica_init import generate_override_file
+
+        override = generate_override_file(self._solved(), prefix="Col")
+        match = re.search(r"^Col\.V_init\[1\]=(\S+)$", override, re.MULTILINE)
+        assert match, "Col.V_init[1] not found in the override file"
+        assert float(match.group(1)) == pytest.approx(0.0, abs=1e-9)
