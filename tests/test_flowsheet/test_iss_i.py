@@ -86,8 +86,8 @@ class TestIssISmallSolve:
             f"residual={small_result.tear_residual:.2e}"
         )
         for column_result in small_result.column_results.values():
-            # PR's reported L/V convention is unresolved; only normalization
-            # is checked here, without changing mass-balance tolerances.
+            # PR's outlet boundaries (L[-1]=B, V[0]=0) are covered in
+            # test_column_pr; here check normalization, not flow conventions.
             assert_phases_normalized(column_result)
 
     def test_all_columns_in_results(self, small_result):

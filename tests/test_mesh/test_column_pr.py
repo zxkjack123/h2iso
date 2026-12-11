@@ -19,6 +19,8 @@ total-flow check passed.  Only the component-resolved balance exposes it.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -75,6 +77,14 @@ def _pr_spec() -> ColumnSpec:
 def pr_result():
     """Solve the PR path once and share the result across the assertions."""
     return Column(_pr_spec()).solve()
+
+
+@pytest.fixture(scope="module")
+def souers_result():
+    """Use the identical spec with only the EOS changed."""
+    result = Column(replace(_pr_spec(), eos="souers")).solve()
+    assert result.convergence_info.get("success"), result.convergence_info
+    return result
 
 
 @pytest.fixture(scope="module")
@@ -166,7 +176,30 @@ class TestPengRobinsonBubblePoint:
 
 
 class TestPengRobinsonFlowConvention:
-    """``L_profile[-1]`` follows the solver-wide convention ``L[-1] = B``."""
+    """Stage-outlet flows: L[-1] = B and V[0] = 0 at a total condenser."""
+
+    def test_top_vapor_convention_agrees_across_paths(self, pr_result, souers_result):
+        """Agreement detects inconsistency, not physical correctness on its own."""
+        residual = pr_result.V_profile[0] - souers_result.V_profile[0]
+        assert abs(residual) <= 1e-12, f"cross-path V[0] residual={residual:.12g} mol/h"
+
+    @pytest.mark.parametrize("result_fixture", ["pr_result", "souers_result"])
+    def test_total_condenser_has_no_vapor_outlet(self, request, result_fixture):
+        """The total-condenser boundary is zero, even if both paths agree wrongly."""
+        result = request.getfixturevalue(result_fixture)
+        residual = result.V_profile[0]
+        assert abs(residual) <= 1e-12, f"total-condenser V[0]={residual:.12g} mol/h"
+
+    @pytest.mark.parametrize("result_fixture", ["pr_result", "souers_result"])
+    def test_condenser_balance_closes(self, request, result_fixture):
+        """V[1] = L[0] + D; D comes from the spec, never a computed profile."""
+        result = request.getfixturevalue(result_fixture)
+        spec = _pr_spec()
+        D = spec.distillate_to_feed * spec.feed_flow
+        residual = result.V_profile[1] - (result.L_profile[0] + D)
+        assert abs(residual) <= 1e-12, (
+            f"condenser balance residual={residual:.12g} mol/h"
+        )
 
     def test_bottom_liquid_is_the_bottoms_product(self, pr_result, spec_flows):
         """L[-1] must be B, not the ``L_R + F`` value written in ``__init__``.

@@ -677,18 +677,19 @@ class ColumnPR:
         D = self.DF * self.F
         self.B = self.F - D  # bottoms flow
         L_R = self.R * D  # reflux liquid
-        V_T = D + L_R  # top vapor
+        V_T = D + L_R  # vapor entering the total condenser from index 1
 
         # CMO assumption
         self.L = np.zeros(self.N)
-        self.V = np.zeros(self.N)
+        self.V = np.full(self.N, V_T)
+        # V[j] leaves stage j upward; a total condenser has no vapor outlet.
+        # Its inlet is V[1] = L[0] + D, not V[0] (see the first balance row).
+        self.V[0] = 0.0
         for j in range(self.N):
             if j < self.Nf:
                 self.L[j] = L_R
-                self.V[j] = V_T
             else:
                 self.L[j] = L_R + self.F
-                self.V[j] = V_T
 
     def solve(self) -> ColumnResult:
         from h2iso.mesh.enthalpy import liquid_enthalpy_numeric, vapor_enthalpy_numeric
