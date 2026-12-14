@@ -40,6 +40,7 @@ class ColumnConfig:
     HETP_m: float = 0.05
     condenser_volume_m3: float = 1.0e-3
     reboiler_volume_m3: float = 2.0e-4
+    vapor_feed_reference_K: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -160,6 +161,7 @@ def load_flowsheet(path: str | Path) -> FlowsheetConfig:
                 HETP_m=cdata.get("HETP_m", 0.05),
                 condenser_volume_m3=cdata.get("condenser_volume_m3", 1.0e-3),
                 reboiler_volume_m3=cdata.get("reboiler_volume_m3", 2.0e-4),
+                vapor_feed_reference_K=cdata.get("vapor_feed_reference_K", {}),
             )
         )
 

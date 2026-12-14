@@ -88,9 +88,11 @@ class SequentialModularSolver:
                 name=col_cfg.name,
                 n_stages=col_cfg.n_stages,
                 pressure=col_cfg.pressure,
+                pressure_ends=(col_cfg.pressure_top_Pa, col_cfg.pressure_bottom_Pa),
                 reflux_ratio=col_cfg.reflux_ratio,
                 distillate_to_feed=col_cfg.distillate_to_feed,
                 feed_stages=feed_stages if feed_stages else None,
+                vapor_feed_reference_K=col_cfg.vapor_feed_reference_K,
                 continuation_substeps=self.continuation_substeps,
                 eos=col_cfg.eos,
             )

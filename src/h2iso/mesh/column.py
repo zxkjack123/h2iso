@@ -56,9 +56,17 @@ class ColumnSpec:
     distillate_to_feed: float  # D/F
     feed_quality: float = 1.0  # q=1 saturated liquid (legacy single-feed)
     feeds: list[FeedSpec] | None = None  # Multi-feed list (overrides legacy fields)
-    eos: str = "souers"  # "souers" (default) or "peng-robinson"
+    eos: str = "souers"  # "souers" (default), "peng-robinson", or "wang2022"
     geometry: ColumnGeometry | None = None  # real hardware (holdup / HETP use)
     efficiency: EfficiencySpec | None = None  # stage efficiency; None = ideal stages
+    pressure_ends: tuple[float, float] | None = None  # (top_Pa, bottom_Pa) linear profile
+
+    def stage_pressures(self) -> np.ndarray:
+        """Return stage-by-stage pressure array (Pa), uniform or linearly interpolated."""
+        top, bottom = self.pressure_ends or (self.pressure, self.pressure)
+        if not (np.isfinite(top) and np.isfinite(bottom) and min(top, bottom) > 0):
+            raise ValueError("Column pressures must be finite and positive")
+        return np.linspace(top, bottom, self.n_stages)
 
     def __post_init__(self):
         if self.n_stages < 2:
@@ -293,6 +301,7 @@ class Column:
                 feed_j = f.stage - 1  # 0-indexed
                 if j >= feed_j:
                     L[j] += f.quality * f.flow
+                if j > feed_j:
                     V[j] -= (1 - f.quality) * f.flow
 
         # Special: V[0] = 0 for total condenser (no vapor leaves)
@@ -300,6 +309,9 @@ class Column:
         # L[N-1] represents B (bottoms product flow)
         B = F_total - D
         L[-1] = B
+
+        if np.any(V[1:] < 0) or np.any(L < 0):
+            raise ValueError("CMO assumptions imply a negative internal flow")
 
         return L, V
 
@@ -311,7 +323,11 @@ class Column:
         N = self.N
         Nc = self.Nc
         spec = self.spec
-        P = spec.pressure
+        pressures = spec.stage_pressures()
+        if spec.eos == "wang2022":
+            from h2iso.vle.wang2022 import pvap_sx as saturation_pressure
+        else:
+            saturation_pressure = pvap_sx
         feeds = self._get_feeds()
         F_total = self._total_feed_flow()
         D = spec.distillate_to_feed * F_total
@@ -409,6 +425,7 @@ class Column:
 
         for j in range(N):
             # --- Equilibrium ---
+            P = pressures[j]
             if j == 0:
                 # Total condenser: x_0 = y_0 (saturated liquid = vapor composition)
                 for i in range(Nc):
@@ -421,7 +438,7 @@ class Column:
                 # h2iso.mesh.efficiency): Murphree uses the vapour entering
                 # from below (y_{j+1}); vaporization scales K.
                 for i, sp in enumerate(SPECIES_ORDER):
-                    Psat_i = pvap_sx(T_vars[j], sp)
+                    Psat_i = saturation_pressure(T_vars[j], sp)
                     K_i = Psat_i / P
                     if eff_matrix is None:
                         g.append(y_vars[j][i] - K_i * x_vars[j][i])
@@ -450,7 +467,7 @@ class Column:
                 # This constrains T_0 (replaces redundant sum(y_0)=1)
                 bp_sum = ca.SX(0)
                 for i, sp in enumerate(SPECIES_ORDER):
-                    Psat_i = pvap_sx(T_vars[0], sp)
+                    Psat_i = saturation_pressure(T_vars[0], sp)
                     bp_sum = bp_sum + (Psat_i / P) * x_vars[0][i]
                 g.append(bp_sum - 1.0)
                 lbg.append(0.0)
@@ -669,37 +686,25 @@ class ColumnPR:
         self.P = spec.pressure
         self.R = spec.reflux_ratio
         self.DF = spec.distillate_to_feed
-        self.F = spec.feed_flow  # total feed mol/h
-        self.z = np.asarray(spec.feed_composition, dtype=float)
-        self.z = self.z / self.z.sum()
-        self.Nf = spec.feed_stage - 1  # 0-indexed
+        column = Column(spec)
+        self.F = column._total_feed_flow()  # total feed mol/h across all feeds
+        self.feed_rhs = np.zeros((self.N, self.Nc))
+        for f in column._get_feeds():
+            self.feed_rhs[f.stage - 1] += f.flow * f.composition
+        self.pressures = spec.stage_pressures()
 
         D = self.DF * self.F
         self.B = self.F - D  # bottoms flow
-        L_R = self.R * D  # reflux liquid
-        V_T = D + L_R  # vapor entering the total condenser from index 1
-
-        # CMO assumption
-        self.L = np.zeros(self.N)
-        self.V = np.full(self.N, V_T)
-        # V[j] leaves stage j upward; a total condenser has no vapor outlet.
-        # Its inlet is V[1] = L[0] + D, not V[0] (see the first balance row).
-        self.V[0] = 0.0
-        for j in range(self.N):
-            if j < self.Nf:
-                self.L[j] = L_R
-            else:
-                self.L[j] = L_R + self.F
+        # Reuse Column._compute_flows() for multi-feed CMO consistency
+        # (already enforces V[0] = 0.0 for total condenser and L[-1] = B).
+        self.L, self.V = column._compute_flows()
 
     def solve(self) -> ColumnResult:
         from h2iso.mesh.enthalpy import liquid_enthalpy_numeric, vapor_enthalpy_numeric
         from h2iso.vle.quantum import fugacity_correction
 
         N = self.N
-        P = self.P
         F = self.F
-        z = self.z
-        Nf = self.Nf
         L = self.L
         V = self.V
         D = self.DF * F
@@ -708,8 +713,9 @@ class ColumnPR:
         # Initial T profile: linear from feed T to reboiler T
         T = np.linspace(23.0, 25.0, N)
 
-        # Initial x: uniform for first iteration, then updated
+        # Initial x, y: uniform for first iteration, then updated
         x_current = np.tile(np.ones(self.Nc) / self.Nc, (N, 1))
+        y_current = x_current.copy()
         x_prev = None  # last iterate; nothing to compare against on pass 1
 
         for it in range(self.max_iter):
@@ -719,7 +725,9 @@ class ColumnPR:
                 from h2iso.vle.peng_robinson import kvalue as k_pr
 
                 for j in range(N):
-                    K_matrix[j, :] = k_pr(T[j], P, x_current[j])
+                    K_matrix[j, :] = k_pr(
+                        T[j], self.pressures[j], x_current[j], y=y_current[j]
+                    )
             else:
                 from h2iso.vle.souers import pvap
 
@@ -727,7 +735,7 @@ class ColumnPR:
                     for i, sp in enumerate(SPECIES_ORDER):
                         Psat = pvap(T[j], sp)
                         phi_corr = fugacity_correction(T[j], sp)
-                        K_matrix[j, i] = Psat * phi_corr / P
+                        K_matrix[j, i] = Psat * phi_corr / self.pressures[j]
 
             # --- Step 2: Tridiagonal solve for liquid composition x ---
             #
@@ -735,7 +743,7 @@ class ColumnPR:
             # partial reboiler on stage N):
             #
             #   L[j-1]*x[j-1] - (L[j] + V[j]*K[j])*x[j] + V[j+1]*K[j+1]*x[j+1]
-            #       = -F*z  (feed on stage j)
+            #       = -F_j*z_j  (feeds on stage j)
             #
             # _tridiag_solve expects (sub, diag, sup, rhs): sub[j] multiplies
             # x[j-1], sup[j] multiplies x[j+1].  The first row has no sub
@@ -750,31 +758,27 @@ class ColumnPR:
                 sub_j = np.zeros(N)  # multiplies x[j-1]
                 diag_j = np.zeros(N)
                 sup_j = np.zeros(N)  # multiplies x[j+1]
-                d_j = np.zeros(N)
+                d_j = -self.feed_rhs[:, i]
 
                 for j in range(N):
                     if j == 0:  # condenser
                         sub_j[j] = 0.0  # no x[-1]
                         diag_j[j] = -(L[0] + D)
                         sup_j[j] = V[1] * K[1]
-                        d_j[j] = 0.0
                     elif j < N - 1:
                         sub_j[j] = L[j - 1]
                         diag_j[j] = -(L[j] + V[j] * K[j])
                         sup_j[j] = V[j + 1] * K[j + 1]
-                        d_j[j] = 0.0
-                        if j == Nf:
-                            d_j[j] = -F * z[i]
                     else:  # reboiler
                         sub_j[j] = L[j - 1]
                         diag_j[j] = -(V[j] * K[j] + B)
                         sup_j[j] = 0.0  # no x[N]
-                        d_j[j] = 0.0
 
                 # Thomas algorithm
                 x_new[:, i] = _tridiag_solve(sub_j, diag_j, sup_j, d_j)
 
-            # Normalize x per stage
+            # Clamp negative numerical noise and normalize x per stage
+            x_new = np.maximum(x_new, 0.0)
             for j in range(N):
                 s = x_new[j].sum()
                 if s > 0:
@@ -782,8 +786,13 @@ class ColumnPR:
                 else:
                     x_new[j] = np.ones(self.Nc) / self.Nc
 
-            # Update current x for next iteration's K-value computation
+            # Update current x and vapor composition y for next iteration's K-value
             x_current = x_new.copy()
+            y_new = K_matrix * x_new
+            y_sums = y_new.sum(axis=1, keepdims=True)
+            y_current = np.where(
+                y_sums > 1e-30, y_new / np.maximum(y_sums, 1e-30), x_new
+            )
 
             # --- Step 3: Bubble-point temperature update ---
             T_new = np.zeros(N)
@@ -791,7 +800,9 @@ class ColumnPR:
                 x_j = x_new[j]
                 # Solve Σ K_i(T, x_j) * x_j,i = 1 for T, with this stage's
                 # composition (not an average or a placeholder).
-                T_new[j] = _bubble_temperature(T[j], x_j, P, self.spec.eos)
+                T_new[j] = _bubble_temperature(
+                    T[j], x_j, self.pressures[j], self.spec.eos
+                )
 
             # --- Step 4: Check convergence ---
             dT = np.abs(T - T_new).max()
