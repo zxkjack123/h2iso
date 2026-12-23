@@ -233,6 +233,23 @@ package Generic_ISS_Adapters
     parameter Real T(unit="h") = 6.0 "水力学特征时间常数 (h)";
     parameter Real Threshold(unit="g") = 300 "门限阈值 (兼容 CFEDR)";
 
+    // [2026-12-24] 束线 (NBI) 尾气/低温泵再生气体进料 —— 参数化
+    // 量纲区分（务必分清这三个量，它们不是同一个数）：
+    //   ① nbi_T_flow : 氚当量质量流量，g-T/h。这是全模型的"氚记账"标量，与 from_TEP 同量纲。
+    //   ② nbi_mol_tot: 混合气总摩尔流量，mol/h（D2+DT 全部）。由 ① 经 98%D2/2%DT 折算得到。
+    //   ③ 各分量      : 6 维分子质量流量，g/h（core.feed_NBI 的口径）。
+    // 折算推导：设总摩尔流量 N，则 a_T = 2N*0.02/(2N) = 0.02（原子分数，与 N 无关），
+    //   故 m_T = 0.02*N*(2*MW_D*0.98 + (MW_D+MW_T)*0.02) = 0.02*N*MW_mix，
+    //   ⇒ N = nbi_T_flow/(0.02*MW_mix)。默认 nbi_T_flow=4.85 g/h ⇒ N=80.36 mol/h
+    //   （对应审阅记录的 80.357 mol/h，相对差 0.004%，来自 MW_D 取 2.014102 与审阅取整）。
+    // 物理来源：NBI 是 D 束；进入 ISS 边界的是束线低温泵再生气体（98% D2 / 2% DT），
+    //   该比例取自 Wang 2022 案例（审阅 cfedr2870_3lc_audit_2026-12-23.md §5 问题 2）。
+    // ⚠ 待 owner 确认：4.85 g-T/h 与 98/2 分配均为文献折算值，不是设计输入。
+    parameter Real nbi_T_flow(unit="g/h") = 4.85
+      "束线尾气进料：氚当量质量流量 (g-T/h)。待 owner 确认（文献折算值，非设计输入）";
+    parameter Real nbi_x_D2(unit="1") = 0.98 "束线尾气中 D2 摩尔分数（余量为 DT）。待 owner 确认";
+    parameter Real nbi_x_DT(unit="1") = 0.02 "束线尾气中 DT 摩尔分数。待 owner 确认";
+
     // 实例化 6 组分机理核心
     Generic_ISS.ISS_I_Core core;
 
@@ -241,7 +258,18 @@ package Generic_ISS_Adapters
     final parameter Real MW_H = 1.007825;
     final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
 
+    Real rawSDS(unit="g/h"), rawWDS(unit="g/h");
     Real n_T, n_tot;
+    // ---- 束线进料折算中间量 ----
+    // 单位链（逐步量纲核对，勿跳）：
+    //   x_DT 无量纲 [mol-DT/mol-mix]；每分子 DT 恰含 1 个 T 原子，故
+    //   T 原子摩尔流量 = x_DT * N   [mol-T/h]
+    //   T 质量流量     = x_DT * N * MW_T   [g-T/h]  ← 必须用 MW_T，不能用混合气分子量
+    //   ⇒ N = nbi_T_flow / (x_DT * MW_T)
+    final parameter Real MW_mix_nbi(unit="g/mol") = nbi_x_D2*MW[4] + nbi_x_DT*MW[5]
+      "束线混合气平均摩尔质量 (g/mol)，仅用于报告总气体流量，不参与氚折算";
+    Real n_NBI_tot(unit="mol/h") "束线混合气总摩尔流量 (mol/h)（= ② 号量）";
+    Real nbi_mass_tot(unit="g/h") "束线混合气总质量流量 (g/h)（供审计，非氚当量）";
 
   equation
     // 1. TEP 进料适配 (标量氚流量 -> 6 维分子进料，按等摩尔 D-T 等离子体排气重构)
@@ -255,15 +283,29 @@ package Generic_ISS_Adapters
     core.feed_TEP[5] = 0.50 * n_T * MW[5]; // DT (0.50 n_T moles)
     core.feed_TEP[6] = 0.25 * n_T * MW[6]; // T2 (0.25 n_T moles)
 
-    core.feed_NBI = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    // 2. 束线 (NBI) 尾气进料适配 (标量氚当量 g/h -> 6 维分子进料, 98% D2 / 2% DT)
+    //    默认 4.85 g-T/h 等价于 80.40 mol/h 混合气（审阅记 80.357 mol/h，差 0.05% 来自 MW_T 取整）。
+    //    nbi_T_flow = 0 时退化为原模型行为（feed_NBI 全零），可作敏感性下限。
+    n_NBI_tot = if nbi_x_DT > 1e-12 then nbi_T_flow / (nbi_x_DT * MW_T) else 0.0;
+    nbi_mass_tot = n_NBI_tot * MW_mix_nbi;
+
+    core.feed_NBI[1] = 0.0;                        // H2
+    core.feed_NBI[2] = 0.0;                        // HD
+    core.feed_NBI[3] = 0.0;                        // HT
+    core.feed_NBI[4] = nbi_x_D2 * n_NBI_tot * MW[4];  // D2
+    core.feed_NBI[5] = nbi_x_DT * n_NBI_tot * MW[5];  // DT
+    core.feed_NBI[6] = 0.0;                        // T2
 
     // 2. 出料适配 (6D -> 1D 纯氚质量流量折算)
-    to_SDS = (core.prod_T2_SDS[3]*(MW_T/MW[3]) + core.prod_T2_SDS[5]*(MW_T/MW[5]) + core.prod_T2_SDS[6])
+    rawSDS = (core.prod_T2_SDS[3]*(MW_T/MW[3]) + core.prod_T2_SDS[5]*(MW_T/MW[5]) + core.prod_T2_SDS[6])
            + (core.prod_D2_SDS[3]*(MW_T/MW[3]) + core.prod_D2_SDS[5]*(MW_T/MW[5]) + core.prod_D2_SDS[6]);
-    to_WDS = core.waste_HD_WDS[3]*(MW_T/MW[3]) + core.waste_HD_WDS[5]*(MW_T/MW[5]) + core.waste_HD_WDS[6];
+    rawWDS = core.waste_HD_WDS[3]*(MW_T/MW[3]) + core.waste_HD_WDS[5]*(MW_T/MW[5]) + core.waste_HD_WDS[6];
 
-    inflow = from_TEP;
-    outflow = to_SDS + to_WDS;
+    // 进流审计口径：标量氚当量 = TEP + 束线尾气（两者同为 g-T/h，可直接相加）
+    inflow = from_TEP + nbi_T_flow;
+    outflow = rawSDS + rawWDS;
+    to_SDS = (1.0 - Epsilon) * rawSDS;
+    to_WDS = (1.0 - Epsilon) * rawWDS;
 
     // 3. 3-Level Confinement 动态泄漏与安全审计
     to_VDS = Epsilon * EtoV * outflow;
@@ -275,6 +317,85 @@ package Generic_ISS_Adapters
     inv_HTO = 0.0;
     decay_rate = inventory * Decay;
   end ISS_I_3LC_Adapter;
+
+
+  // ========================================================================
+  // B0 集总对照 (Lumped ISS) —— 与 ISS_I_3LC_Adapter 同端口、同参数、同泄漏口径
+  // 用途：把"六组分 0-D 分离机理"换成"纯一阶库存"，作为 B1 的降阶对照组。
+  // 设计约束：
+  //   (a) 端口逐一对应（from_TEP / to_SDS / to_WDS / to_VDS / to_Secondary），
+  //       顶层模型可原位替换 i_iss 实例，其余 30 个组件不动；
+  //   (b) 无同位素分离机理：不区分 H2/HD/HT/D2/DT/T2，只追踪氚当量总量 I；
+  //   (c) 质量守恒由构造保证：三个出口先按公式给出，der(I) 取残差，
+  //       故 inflow = to_SDS+to_WDS+to_VDS+to_Secondary+der(I) 恒等成立；
+  //   (d) 泄漏按 B1 补丁后的口径分流（泄漏取自 outflow 内部，不是额外出口）。
+  // ========================================================================
+  model Lumped_ISS "ISS-I 集总对照 B0：纯一阶库存，无同位素分离机理"
+    Modelica.Blocks.Interfaces.RealInput from_TEP "来自 TEP 排气净化进料 (g/h 纯氚当量)"
+      annotation(Placement(transformation(extent={{-120,-10},{-100,10}})));
+
+    Modelica.Blocks.Interfaces.RealOutput to_SDS "输出至 SDS 储氚系统的高纯燃料 (g/h 纯氚)"
+      annotation(Placement(transformation(extent={{100,30},{120,50}})));
+    Modelica.Blocks.Interfaces.RealOutput to_WDS "输出至 WDS 的含氢废气微量截留氚 (g/h)"
+      annotation(Placement(transformation(extent={{100,0},{120,20}})));
+    Modelica.Blocks.Interfaces.RealOutput to_VDS "向 VDS (通风除氚系统) 的微量渗透泄漏 (g/h)"
+      annotation(Placement(transformation(extent={{100,-30},{120,-10}})));
+    Modelica.Blocks.Interfaces.RealOutput to_Secondary "向二级包容边界 (手套箱/密封室) 的微量泄漏 (g/h)"
+      annotation(Placement(transformation(extent={{100,-60},{120,-40}})));
+
+    // 与 B1 适配器同名同义的审计变量（保证 mos 的 variableFilter 与顶层引用通用）
+    Real inventory(unit="g", start = 0) "集总氚库存 I (g-T)";
+    Real inflow(unit="g/h", start = 0) "总进料氚流率 (g/h)";
+    Real outflow(unit="g/h", start = 0) "越过门限后的排出流率 (g/h)";
+    Real inv_HT(unit="g", start = 0) "HT 形态库存 (B0 无形态区分，等于 I)";
+    Real inv_HTO(unit="g", start = 0) "HTO 形态库存 (B0 恒为 0)";
+    Real decay_rate(unit="g/h") "氚衰变审计率 (g/h)";
+
+    // 参数与 B1 适配器默认值一致（T=6 h、Threshold=300 g、Epsilon=1e-4）
+    parameter Real Epsilon(unit="1") = 1e-4 "微量泄漏率系数";
+    parameter Real EtoV(unit="1") = 0.99 "泄漏物分配至 VDS 的比例 (其余进入二级包容)";
+    parameter Real Decay(unit="1/h") = 6.42e-6 "氚衰变常数 (1/h)，仅审计用，不入质量方程";
+    parameter Real T(unit="h") = 6.0 "集总库存时间常数 (h)";
+    parameter Real Threshold(unit="g") = 300 "门限阈值 (g)，低于此值不出料";
+    parameter Real WDS_fraction(unit="1") = 0.0
+      "B0 无分离机理，默认不向 WDS 分流（B1 的 WDS 出口在 100 h 冒烟中为 0，保持可比）";
+    // 与 B1 适配器同名同默认的束线进料参数：B0 只做集总库存，不区分分子形态，
+    // 故只吸收"氚当量"这一标量，不需要 from_NBI 数组进料，也不需要分离机理。
+    // 保持与 B1 相同的边界进料，才满足"B0/B1 除 I-ISS 外完全相同"的对照前提。
+    parameter Real nbi_T_flow(unit="g/h") = 4.85
+      "束线尾气进料：氚当量质量流量 (g-T/h)。与 B1 同默认，待 owner 确认";
+
+    // ---- 阈值处公式不连续性的显式处理 ----
+    // 审阅给出的原式：  I > Threshold : 流出 = (I-Threshold)/T ;  I <= Threshold : 流出 = I/T
+    // 在 I = Threshold 处，左极限 = 0（分子相消）、右极限 = Threshold/T = 300/6 = 50 g/h，
+    // 即上跳 **50 g/h**（相对 96 g/h 的稳态吞吐约 52%），是一阶不连续点。
+    // 处置：采用**连续版本** throughput = I/T（对 I 连续、I→0 时退化为 0），
+    // 并把"不连续版"作为对照量在此处解析给出（不进入方程，避免事件抖动）：
+    //   jump_at_threshold = Threshold/T = 50 g/h（仅文档记录，见 3lc-smoke 报告）
+    Real throughput(unit="g/h") "库存周转流率 = I/T（连续版，供审计对比）";
+    final parameter Real jump_at_threshold(unit="g/h") = Threshold/T
+      "阈值处不连续版的跳变量 (g/h)，仅记录，不参与方程";
+
+  equation
+    inflow = from_TEP + nbi_T_flow;
+
+    // 连续出流：低于门限时不出料（max 截断只影响 I<Threshold 段，该段 outflow 恒 0）
+    throughput = inventory / T;
+    outflow = max(0.0, inventory - Threshold) / T;
+
+    // 出口分流（泄漏从 outflow 内部扣除，与 B1 补丁后口径一致）
+    to_SDS       = (1.0 - Epsilon) * (1.0 - WDS_fraction) * outflow;
+    to_WDS       = (1.0 - Epsilon) * WDS_fraction * outflow;
+    to_VDS       = Epsilon * EtoV * outflow;
+    to_Secondary = Epsilon * (1.0 - EtoV) * outflow;
+
+    // 库存方程取残差 —— 守恒式由构造恒等成立
+    der(inventory) = inflow - to_SDS - to_WDS - to_VDS - to_Secondary;
+
+    inv_HT = inventory;
+    inv_HTO = 0.0;
+    decay_rate = inventory * Decay;
+  end Lumped_ISS;
 
 
   model ISS_O_3LC_Adapter "ISS-O 高保真 0-D 物理核心适配器 (针对 CFEDR_3LC 标量氚流与三级包容系统)"
@@ -347,10 +468,10 @@ package Generic_ISS_Adapters
     core.feed_TES[6] = 0.5 * n_tes_tot * (0.01 * 0.01) * MW[6];
 
     // 3. 出料适配 (6D -> 1D 纯氚质量流量折算)
-    to_SDS = core.prod_T2_SDS[3]*(MW_T/MW[3]) + core.prod_T2_SDS[5]*(MW_T/MW[5]) + core.prod_T2_SDS[6];
+    outflow = core.prod_T2_SDS[3]*(MW_T/MW[3]) + core.prod_T2_SDS[5]*(MW_T/MW[5]) + core.prod_T2_SDS[6];
 
     inflow = from_CPS_PFC + from_CPS_BZ + from_TES + from_WDS;
-    outflow = to_SDS;
+    to_SDS = (1.0 - Epsilon) * outflow;
 
     // 4. 3-Level Confinement 动态泄漏与安全审计
     to_VDS = Epsilon * EtoV * outflow;

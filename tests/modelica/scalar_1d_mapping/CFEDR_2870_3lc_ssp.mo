@@ -4,10 +4,6 @@ package CFEDR_3LC "CFEDR 2870 MW model with explicit three-level tritium confine
     constant Real Power(unit="MW") = 2870 "Nominal fusion power output";
     // 燃烧分数（Burning Fraction）
     constant Real BF(unit="1") = 0.05 "Burning fraction: fraction of fuel ions that undergo fusion per pass";
-    // 氚增殖比（Tritium Breeding Ratio）
-    // [v5.1 M.5 Strategy D] changed from constant to parameter to enable TBR_net override
-    // UQ range per v5.md §7.5: Uniform [1.02, 1.12] envelope of 1.02/1.06/1.10/1.12 reference points
-    parameter Real TBR(unit="1") = 1.1 "Tritium Breeding Ratio: ratio of tritium produced to tritium consumed; UQ range [1.02, 1.12]";
   end Baseline;
 
   record Constants "Physical and engineering constants (centralized, eliminates magic numbers per v3.0 §I.0.5/T2.1)"
@@ -1337,10 +1333,16 @@ Wall", fontName = "Arial")}),
     parameter Real k_DD_direct(unit="g/(h.MW)") = 0.01542 "DD direct T production coefficient (v5.1 corrected; was 5.3e-3)";
     parameter Real TBR_DD(unit="1") = 0.4 "Effective TBR during DD phase";
     // [v5.1 M.5 Strategy D] TBR_net parameterization for Monte Carlo (Uniform [1.02, 1.12])
-    parameter Real TBR_net(unit="1") = 1.1 "BZ effective net Tritium Breeding Ratio (= Baseline.TBR by default); UQ range [1.02, 1.12]";
+    parameter Real TBR_net(unit="1") = 1.1 "Reference TBR inherited from the six-species working model; 1.3 is unsourced and must not be used for the reference case";
     // [v5.1 M.6 Strategy E] Residence time parameters per v5.md §7.6 (TEP/I-ISS/BZ only; CPS/PS unchanged)
     parameter Real T_TEP(unit="h") = 2 "TEP residence time; UQ range [1, 2]";
     parameter Real T_I_ISS(unit="h") = 6 "I-ISS residence time; UQ range [3, 6]";
+    // [2026-12-24] SDS 初始氚装量提为顶层参数，供 I_m 二分扫描
+    // 原先写死在 SDS 组件内（inventory start=6100, fixed=true）；提参后
+    // 可用 -override=I_init_SDS=... 扫描，而无需重新编译。
+    // 默认值 6100 g 与原模型一致，故不做扫描时行为不变。
+    parameter Real I_init_SDS(unit="g") = 6100
+      "SDS 初始氚装量（唯一位移的初始条件）。I_m 二分扫描变量；默认=原模型值";
     parameter Real T_BZ(unit="h") = 24 "BZ residence time; UQ range [8, 24]";
     // Original 18 components (VDS replaced by VDS_3LC; TES_gas instantiated for completeness)
     // [v5.1 M.1] 6 components use inventory(start=..., fixed=true) to enforce D pre-loading
@@ -1361,7 +1363,7 @@ Wall", fontName = "Arial")}),
     WDS wds;
     Plasma plasma(t_DD_end = t_DD_end, P_DD = P_DD, k_DD_direct = k_DD_direct);
     FS fs;
-    SDS sds;
+    SDS sds(inventory(start = I_init_SDS, fixed = true));
     Pulse pulse(power = P_fus);
     VDS_3LC vds;
     // New 3LC nodes
