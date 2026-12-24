@@ -13,7 +13,7 @@ Strategy:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -27,6 +27,7 @@ class ContinuationStep:
     param: str  # "N", "R", "D_F", "feed"
     target: float | np.ndarray
     n_substeps: int = 1
+    target_spec: ColumnSpec | None = None
 
 
 @dataclass
@@ -45,7 +46,14 @@ class ContinuationSolver:
         self.steps: list[ContinuationStep] = []
         self.max_retries = max_retries_per_step
 
-    def add_step(self, param: str, target: float | np.ndarray, n_substeps: int = 1):
+    def add_step(
+        self,
+        param: str,
+        target: float | np.ndarray,
+        n_substeps: int = 1,
+        *,
+        target_spec: ColumnSpec | None = None,
+    ):
         """Add a continuation step.
 
         Parameters
@@ -56,9 +64,18 @@ class ContinuationSolver:
             Target value for the parameter
         n_substeps : int
             Number of sub-steps to reach the target
+        target_spec : ColumnSpec | None
+            Optional exact final specification enforced on the final substep
+            (avoids cumulative feed-stage rounding drift and preserves metadata
+            such as eos, pressure_ends, geometry, and efficiency).
         """
         self.steps.append(
-            ContinuationStep(param=param, target=target, n_substeps=n_substeps)
+            ContinuationStep(
+                param=param,
+                target=target,
+                n_substeps=n_substeps,
+                target_spec=target_spec,
+            )
         )
 
     def solve(self, base_spec: ColumnSpec) -> ContinuationResult:
@@ -139,24 +156,22 @@ class ContinuationSolver:
         current_spec = spec
 
         for N_next in N_values:
-            # Scale feeds proportionally
-            new_feeds = self._scale_feeds(spec, N_next)
+            # Scale feeds proportionally from the target layout when available
+            layout = step.target_spec or spec
+            new_feeds = self._scale_feeds(layout, N_next)
 
             # Legacy feed_stage (for backward compatibility)
-            feed_frac = spec.feed_stage / spec.n_stages
+            feed_frac = layout.feed_stage / layout.n_stages
             new_feed = max(2, min(N_next - 1, int(round(feed_frac * N_next))))
 
-            new_spec = ColumnSpec(
+            new_spec = replace(
+                spec,
                 n_stages=N_next,
                 feed_stage=new_feed,
-                feed_flow=spec.feed_flow,
-                feed_composition=spec.feed_composition.copy(),
-                pressure=spec.pressure,
-                reflux_ratio=spec.reflux_ratio,
-                distillate_to_feed=spec.distillate_to_feed,
-                feed_quality=spec.feed_quality,
                 feeds=new_feeds,
             )
+            if N_next == N_target and step.target_spec is not None:
+                new_spec = step.target_spec
 
             # Interpolate solution as initial guess
             x0 = self._interpolate_profile(current_result, N_next)
@@ -251,17 +266,7 @@ class ContinuationSolver:
         current_spec = spec
 
         for R_next in R_values:
-            new_spec = ColumnSpec(
-                n_stages=spec.n_stages,
-                feed_stage=spec.feed_stage,
-                feed_flow=spec.feed_flow,
-                feed_composition=spec.feed_composition.copy(),
-                pressure=spec.pressure,
-                reflux_ratio=R_next,
-                distillate_to_feed=spec.distillate_to_feed,
-                feed_quality=spec.feed_quality,
-                feeds=spec.feeds,
-            )
+            new_spec = replace(spec, reflux_ratio=R_next)
 
             # Use current solution as warm start (same N, different R)
             x0 = self._result_to_x0(current_result)
@@ -300,17 +305,7 @@ class ContinuationSolver:
         current_spec = spec
 
         for DF_next in DF_values:
-            new_spec = ColumnSpec(
-                n_stages=spec.n_stages,
-                feed_stage=spec.feed_stage,
-                feed_flow=spec.feed_flow,
-                feed_composition=spec.feed_composition.copy(),
-                pressure=spec.pressure,
-                reflux_ratio=spec.reflux_ratio,
-                distillate_to_feed=DF_next,
-                feed_quality=spec.feed_quality,
-                feeds=spec.feeds,
-            )
+            new_spec = replace(spec, distillate_to_feed=DF_next)
 
             x0 = self._result_to_x0(current_result)
 
