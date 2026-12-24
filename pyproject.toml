@@ -1,5 +1,8 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+# setuptools>=77 is the first release that implements PEP 639 license
+# expressions (``license = "MIT"``); the previous ``license = {text = ...}``
+# table form is what 77+ now rejects when combined with a License:: classifier.
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,34 +13,38 @@ authors = [
 ]
 description = "Hydrogen Isotope Thermodynamics — cryogenic VLE and distillation solver for H₂/HD/HT/D₂/DT/T₂"
 readme = "README.md"
-requires-python = ">=3.9"
-license = {text = "MIT"}
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "numpy>=1.22",
-    "scipy>=1.8",
+    "numpy>=1.26",
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]
 solver = [
-    "casadi>=3.6",
+    "casadi>=3.7",
 ]
 uq = [
-    "SALib>=1.4",
+    "SALib>=1.5",
 ]
 dev = [
-    "pytest>=7.0",
+    "pytest>=8.0",
     "pytest-cov",
-    "pytest-benchmark>=4.0",
-    "ruff>=0.4",
-    "hypothesis",
-    "SALib>=1.4",
+    "pytest-benchmark>=5.0",
+    "ruff>=0.15",
+    "hypothesis>=6.100",
+    "SALib>=1.5",
     "pip-audit",
 ]
 docs = [
@@ -60,7 +67,7 @@ where = ["src"]
 h2iso = ["data/parameters/*.json", "data/schemas/*.json"]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py311"
 line-length = 88
 src = ["src", "tests"]
 
