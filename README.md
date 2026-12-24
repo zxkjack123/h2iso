@@ -13,6 +13,9 @@ h2iso 提供氢同位素（H₂/HD/HT/D₂/DT/T₂）低温体系的：
 
 ## Installation
 
+Requires Python 3.11 or newer (3.9/3.10 reached end of life and are no longer
+supported).
+
 ```bash
 pip install h2iso              # 基础 VLE（仅 numpy/scipy）
 pip install h2iso[solver]      # 含 CasADi MESH 求解器

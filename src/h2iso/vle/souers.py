@@ -15,14 +15,13 @@ from __future__ import annotations
 
 import json
 import warnings
-from typing import Union
 
 import numpy as np
 
 from h2iso._data import data_path
 
 # Type alias for numeric inputs (numpy or scalar)
-Numeric = Union[float, np.ndarray]
+Numeric = float | np.ndarray
 
 
 def _load_params() -> dict:

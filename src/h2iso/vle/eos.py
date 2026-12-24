@@ -10,7 +10,6 @@ All EOS classes expose a common interface for K-value calculation.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Union
 
 import numpy as np
 
@@ -22,7 +21,7 @@ from h2iso.vle.quantum import (
 )
 from h2iso.vle.souers import critical_point, pvap
 
-Numeric = Union[float, np.ndarray]
+Numeric = float | np.ndarray
 
 # Universal gas constant (J/(mol·K))
 _R_GAS = 8.314462618
