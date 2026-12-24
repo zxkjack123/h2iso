@@ -348,10 +348,12 @@ package Generic_ISS_Adapters
     decay_rate = inventory * Decay;
 
     // 5. 模型级质量闭合审计（三阶累积状态，纯观测量，不回馈任何方程）
-    der(cumIn_ISS) = inflow;
-    der(cumOut_ISS) = to_SDS + to_WDS + to_VDS + to_Secondary;
-    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory);
-    der(closure_ISS) = defect_ISS;
+    der(cumIn_ISS) = inflow/Generic_ISS.TimeConstants.Seconds_per_hour;
+    der(cumOut_ISS) = (to_SDS + to_WDS + to_VDS + to_Secondary)/Generic_ISS.TimeConstants.Seconds_per_hour;
+    // 量纲：inflow/Σoutlets 为 g/h，der(inventory) 在秒制下为 g/s，
+    // 故 ×Generic_ISS.TimeConstants.Seconds_per_hour 才能与前者相减；defect_ISS 仍定义为 g/h，判据不变。
+    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory)*Generic_ISS.TimeConstants.Seconds_per_hour;
+    der(closure_ISS) = defect_ISS/Generic_ISS.TimeConstants.Seconds_per_hour;
     // 累积量一致性：独立于上面的瞬时式。本模型 der(inventory) 不等于 inflow−Σoutlets
     // （储氚量是 6 组分库的加权投影，不是独立守恒量），故把累积口径与瞬时口径分开对账：
     // defect_ISS 检验"端点流量记账"，cumcheck_ISS 检验"累积库存记账"，二者都应到机器精度。
@@ -449,17 +451,19 @@ package Generic_ISS_Adapters
     to_Secondary = Epsilon * (1.0 - EtoV) * outflow;
 
     // 库存方程取残差 —— 守恒式由构造恒等成立
-    der(inventory) = inflow - to_SDS - to_WDS - to_VDS - to_Secondary;
+    der(inventory) = (inflow - to_SDS - to_WDS - to_VDS - to_Secondary)/Generic_ISS.TimeConstants.Seconds_per_hour;
 
     inv_HT = inventory;
     inv_HTO = 0.0;
     decay_rate = inventory * Decay;
 
     // 模型级质量闭合审计（同 B1 口径；见上方声明处对"构造恒等"的说明）
-    der(cumIn_ISS) = inflow;
-    der(cumOut_ISS) = to_SDS + to_WDS + to_VDS + to_Secondary;
-    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory);
-    der(closure_ISS) = defect_ISS;
+    der(cumIn_ISS) = inflow/Generic_ISS.TimeConstants.Seconds_per_hour;
+    der(cumOut_ISS) = (to_SDS + to_WDS + to_VDS + to_Secondary)/Generic_ISS.TimeConstants.Seconds_per_hour;
+    // 量纲：inflow/Σoutlets 为 g/h，der(inventory) 在秒制下为 g/s，
+    // 故 ×Generic_ISS.TimeConstants.Seconds_per_hour 才能与前者相减；defect_ISS 仍定义为 g/h，判据不变。
+    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory)*Generic_ISS.TimeConstants.Seconds_per_hour;
+    der(closure_ISS) = defect_ISS/Generic_ISS.TimeConstants.Seconds_per_hour;
     cumcheck_ISS = (cumIn_ISS - cumOut_ISS) - (inventory - inventory0_ISS);
     inv_proj5D_T = inventory;
   end Lumped_ISS;
