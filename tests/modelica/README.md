@@ -49,6 +49,11 @@
 | **[`vector_5d_mapping/`](vector_5d_mapping/)** | 5 维原子向量流 `[T, D, H, He, Imp]` | 全同位素原子追踪验证，集成于全厂燃料闭环模型 `example_model.mo` | [REPORT.md](vector_5d_mapping/REPORT.md) |
 | **[`scalar_1d_mapping/`](scalar_1d_mapping/)** | 1 维标量纯氚流 `m_T (g/h)` | CFEDR 2870 MW (3LC) 全厂三级包容与核安全验证，模型 `CFEDR_2870_3lc_ssp.mo` | [REPORT.md](scalar_1d_mapping/REPORT.md) |
 
+**时间基准**：本目录模型自 2026-12-24 起用**秒制**（Modelica `time` 以秒为基准），与
+`cfedr-tritium-models` 仓 `asipp/main` 一致。对外参数仍按小时输入（`t_*`、`T`、`period`、
+`nbi_T_flow` 等），由模型内 `Seconds_per_hour = 3600` 换算；`.mos` 的 `stopTime` 已换成秒，
+`numberOfIntervals`（段数）不变。详见 `scalar_1d_mapping/README.md`。
+
 每个子目录下均包含：
 - 独立的 OpenModelica 执行脚本 (`simulate_*.mos`)；
 - 一键自动化测试与验证工具 (`run_simulation.py`)；

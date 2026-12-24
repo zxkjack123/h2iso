@@ -1,5 +1,12 @@
 // OpenModelica Simulation Script for CFEDR_3LC.Cycle_3LC
 // Integrated with Generic_ISS and Generic_ISS_Adapters (3LC High-Fidelity Adapters)
+//
+// 时间基准：模型为秒制（Modelica `time` 以秒计）。stopTime 由小时 ×3600 换成秒，
+// numberOfIntervals 保持段数不变（量纲为 1），故物理时长与输出步长与迁移前**逐点等效**：
+//   stopTime 5000 h  -> 18 000 000 s
+//   numberOfIntervals 500 (**不换算**)：它是段数，量纲为 1；stopTime 已 ×3600，
+//     故同样 500 段自动等于同样每 10 h（36 000 s）一个输出点。
+// 注意：参数覆盖文件里的小时量（t_LOCA、t_DD_end、period 等）**仍以小时计**，不要在此换算。
 
 loadFile("Generic_ISS.mo");
 loadFile("Generic_ISS_Adapters.mo");
@@ -8,7 +15,7 @@ loadFile("CFEDR_2870_3lc_ssp.mo");
 simulate(
   CFEDR_3LC.Cycle_3LC,
   startTime = 0,
-  stopTime = 5000,
+  stopTime = 18000000,
   numberOfIntervals = 500,
   tolerance = 1e-6,
   method = "dassl",

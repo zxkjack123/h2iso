@@ -18,6 +18,14 @@
 
 量纲：closure / cumIn / cumOut / I_end 为 g（氚当量质量）；
       defect / inflow / to_* 为 g/h；rel 无量纲。
+
+时间基准（2026-12-24 秒制迁移）：模型已改为秒制，CSV 的 `time` 列是**秒**。
+  模型状态 closure / cumIn / cumOut 由求解器对秒时间积分得到，数值仍以 g 表示，
+  与迁移前的小时制**逐值相同**（RHS 已按 /3600 缩放），故判据阈值不变。
+  但本脚本的两处"时间"必须显式换算，否则读者会把秒当小时读：
+    ① 输出的 t_end 列换算为小时（表头 t_end[h]）；
+    ② 后处理梯形积分（**诊断量**）的 dt 换算为小时，使 resid_post 仍以 g 计、
+       可直接与迁移前 3lc-smoke-results-20261224.md 的 resid_g 逐位对照。
 用法：python3 analyze_closure_v2.py <case_res.csv> [more.csv ...]
 """
 import csv
@@ -31,6 +39,8 @@ TOL_REL = 1e-10       # 通过：|closure|/cumIn ≤ 1e-10
 # max(1e-8, 1e-10*cumIn)。它拦的是"漏一路出口"这类结构性错误（实测 0.945 g）。
 TOL_CUM_ABS = 1e-8
 TOL_CUM_REL = 1e-10
+
+SECONDS_PER_HOUR = 3600.0  # 模型秒制；CSV time 列为秒
 
 COLS = {
     "I": "i_iss.inventory",
@@ -68,8 +78,8 @@ def analyze(path):
     missing = [k for k in ("closure", "cumIn", "cumOut", "defect", "cumcheck") if COLS[k] not in R[0]]
     if missing:
         return {"case": path.split("/")[-1].replace("_res.csv", ""), "legacy": True,
-                "missing": missing, "n": len(R), "t_end": float(R[-1]["time"])}
-    t0, t1 = float(R[0]["time"]), float(R[-1]["time"])
+                "missing": missing, "n": len(R), "t_end": float(R[-1]["time"]) / SECONDS_PER_HOUR}
+    t0, t1 = float(R[0]["time"]) / SECONDS_PER_HOUR, float(R[-1]["time"]) / SECONDS_PER_HOUR
     I0, I1 = f(R[0], COLS["I"]), f(R[-1], COLS["I"])
     cum_in = f(R[-1], COLS["cumIn"])
     cum_out = f(R[-1], COLS["cumOut"])
@@ -79,7 +89,7 @@ def analyze(path):
     tr_in = tr_out = 0.0
     trap_max = 0.0
     for a, b in zip(R[:-1], R[1:]):
-        dt = float(b["time"]) - float(a["time"])
+        dt = (float(b["time"]) - float(a["time"])) / SECONDS_PER_HOUR
         if dt <= 0:
             continue
         d_in = 0.5 * dt * (f(a, COLS["inflow"]) + f(b, COLS["inflow"]))

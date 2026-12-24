@@ -1,5 +1,8 @@
 // OpenModelica Simulation Script for Integrated Full-Cycle Plant Model
 // Coupled with Generic_ISS and Generic_ISS_Adapters
+//
+// 时间基准：模型为秒制（Modelica `time` 以秒计）。stopTime 由小时 ×3600 换成秒，
+// numberOfIntervals 保持段数不变（量纲为 1），故物理时长与输出步长与迁移前逐点等效。
 
 loadFile("Generic_ISS.mo");
 loadFile("Generic_ISS_Adapters.mo");
@@ -8,7 +11,7 @@ loadFile("example_model.mo");
 simulate(
   example_model.Cycle,
   startTime = 0,
-  stopTime = 5000,
+  stopTime = 18000000,
   numberOfIntervals = 500,
   tolerance = 1e-6,
   method = "dassl",

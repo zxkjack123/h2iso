@@ -29,6 +29,11 @@ def generate_plots():
 
     df = pd.read_csv(res_file)
 
+    # 模型已迁移到秒制时间基准（Modelica `time` 以秒计），CSV 的 time 列是秒。
+    # 图轴与稳态统计仍按小时呈现，故此处统一换算一次；下面所有绘图代码不再改动。
+    SECONDS_PER_HOUR = 3600.0
+    df["time"] = df["time"] / SECONDS_PER_HOUR
+
     # Plot settings
     plt.rcParams["font.sans-serif"] = ["SimHei", "DejaVu Sans", "Arial"]
     plt.rcParams["axes.unicode_minus"] = False
