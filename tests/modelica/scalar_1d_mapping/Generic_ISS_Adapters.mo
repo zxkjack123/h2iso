@@ -30,10 +30,11 @@ package Generic_ISS_Adapters
     // 实例化 6 维物理核心
     Generic_ISS.ISS_I_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real n_tep_T, n_tep_D, n_tep_H, n_tep_tot;
     Real a_tep_T, a_tep_D, a_tep_H;
@@ -129,10 +130,11 @@ package Generic_ISS_Adapters
     // 实例化 6 维物理核心
     Generic_ISS.ISS_O_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real n_wds_T, n_wds_D, n_wds_H, n_wds_tot;
     Real a_wds_T, a_wds_D, a_wds_H;
@@ -233,6 +235,28 @@ package Generic_ISS_Adapters
     parameter Real T(unit="h") = 6.0 "水力学特征时间常数 (h)";
     parameter Real Threshold(unit="g") = 300 "门限阈值 (兼容 CFEDR)";
 
+    // ------------------------------------------------------------------
+    // 模型级质量闭合审计 (2026-12-24 闭合整改，PM #T-6871)
+    // 对外唯一的闭合口径：全部由求解器积分得到，不经 CSV 后处理。
+    //   守恒量  closure_ISS = [I(t) − I(0)] − ∫[inflow − Σoutlets] dt  ≡ 0
+    //   时称"模型级闭合"；判据 |closure_ISS| ≤ 1e-8 g 且相对 ≤ 1e-10。
+    // 出口口径：本适配器的 to_SDS / to_WDS / to_VDS / to_Secondary 已是标量氚当量
+    //   (g-T/h)，无 3LC 循环里 tri 向量的分量选择问题；B0 集总对照端口同口径。
+    // 后处理梯形积分只作诊断量，不得作为闭合指标——它会随输出网格与脉冲边沿变号
+    //   (见 deliverables/paperA/review/3lc-residual-origin-20261224.md §3.3)。
+    // ------------------------------------------------------------------
+    Real cumIn_ISS(unit="g", start = 0, fixed = true) "累计进料氚当量质量 ∫inflow dt (g)";
+    Real cumOut_ISS(unit="g", start = 0, fixed = true)
+      "累计四路出口氚当量质量 ∫(to_SDS+to_WDS+to_VDS+to_Secondary) dt (g)";
+    Real closure_ISS(unit="g", start = 0, fixed = true)
+      "模型级闭合残差 =[I−I(0)]−∫(in−Σout)dt（状态量，求解器积分；通过判据 |closure|≤1e-8 g）";
+    Real defect_ISS(unit="g/h") "瞬时闭合残差 =inflow−Σoutlets−der(inventory) (g/h)";
+    Real cumcheck_ISS(unit="g")
+      "累积量一致性 =(cumIn−cumOut)−[I−I(0)]；与 closure_ISS 独立（一个查瞬时式、一个查累积量）";
+    Real inv_proj5D_T(unit="g")
+      "5D 口径盘存投影（与 ISS_I_Adapter.total_inventory_5D[1] 同式），核对与 inventory 一致";
+    final parameter Real inventory0_ISS(unit="g") = 0 "初始盘存 (g)，内核各单元均以 0 起";
+
     // [2026-12-24] 束线 (NBI) 尾气/低温泵再生气体进料 —— 参数化
     // 量纲区分（务必分清这三个量，它们不是同一个数）：
     //   ① nbi_T_flow : 氚当量质量流量，g-T/h。这是全模型的"氚记账"标量，与 from_TEP 同量纲。
@@ -258,10 +282,11 @@ package Generic_ISS_Adapters
     // 实例化 6 组分机理核心
     Generic_ISS.ISS_I_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real rawSDS(unit="g/h"), rawWDS(unit="g/h");
     Real n_T, n_tot;
@@ -321,6 +346,20 @@ package Generic_ISS_Adapters
     inv_HT = core.total_inventory[3]*(MW_T/MW[3]);
     inv_HTO = 0.0;
     decay_rate = inventory * Decay;
+
+    // 5. 模型级质量闭合审计（三阶累积状态，纯观测量，不回馈任何方程）
+    der(cumIn_ISS) = inflow;
+    der(cumOut_ISS) = to_SDS + to_WDS + to_VDS + to_Secondary;
+    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory);
+    der(closure_ISS) = defect_ISS;
+    // 累积量一致性：独立于上面的瞬时式。本模型 der(inventory) 不等于 inflow−Σoutlets
+    // （储氚量是 6 组分库的加权投影，不是独立守恒量），故把累积口径与瞬时口径分开对账：
+    // defect_ISS 检验"端点流量记账"，cumcheck_ISS 检验"累积库存记账"，二者都应到机器精度。
+    cumcheck_ISS = (cumIn_ISS - cumOut_ISS) - (inventory - inventory0_ISS);
+
+    // 6. 5D 投影与内核盘存一致性（与 ISS_I_Adapter 的 total_inventory_5D[1] 同式）
+    inv_proj5D_T = core.total_inventory[3]*(MW_T/MW[3]) + core.total_inventory[5]*(MW_T/MW[5])
+                 + core.total_inventory[6];
   end ISS_I_3LC_Adapter;
 
 
@@ -381,6 +420,21 @@ package Generic_ISS_Adapters
     final parameter Real jump_at_threshold(unit="g/h") = Threshold/T
       "阈值处不连续版的跳变量 (g/h)，仅记录，不参与方程";
 
+    // ---- 模型级质量闭合审计（与 B1 同名同义同口径，PM #T-6871）----
+    // 注意：B0 的 der(inventory) 本身取残差（见下方库存方程），故 defect_ISS ≡ 0 由构造保证，
+    //       这里的闭合量验证的是"审计链与端口口径实现正确"，不是独立物理验证；
+    //       独立闭合信息由 B1（6 组分机理）提供。
+    Real cumIn_ISS(unit="g", start = 0, fixed = true) "累计进料氚当量质量 ∫inflow dt (g)";
+    Real cumOut_ISS(unit="g", start = 0, fixed = true)
+      "累计四路出口氚当量质量 ∫(to_SDS+to_WDS+to_VDS+to_Secondary) dt (g)";
+    Real closure_ISS(unit="g", start = 0, fixed = true)
+      "模型级闭合残差 =[I−I(0)]−∫(in−Σout)dt（状态量，求解器积分；通过判据 |closure|≤1e-8 g）";
+    Real defect_ISS(unit="g/h") "瞬时闭合残差 =inflow−Σoutlets−der(inventory) (g/h)";
+    Real cumcheck_ISS(unit="g")
+      "累积量一致性 =(cumIn−cumOut)−[I−I(0)]；与 closure_ISS 独立对账";
+    Real inv_proj5D_T(unit="g") "盘存投影别名（B0 无 6 组分内核，恒等于 inventory）";
+    final parameter Real inventory0_ISS(unit="g") = 0 "初始盘存 (g)";
+
   equation
     inflow = from_TEP + nbi_T_flow;
 
@@ -400,6 +454,14 @@ package Generic_ISS_Adapters
     inv_HT = inventory;
     inv_HTO = 0.0;
     decay_rate = inventory * Decay;
+
+    // 模型级质量闭合审计（同 B1 口径；见上方声明处对"构造恒等"的说明）
+    der(cumIn_ISS) = inflow;
+    der(cumOut_ISS) = to_SDS + to_WDS + to_VDS + to_Secondary;
+    defect_ISS = inflow - (to_SDS + to_WDS + to_VDS + to_Secondary) - der(inventory);
+    der(closure_ISS) = defect_ISS;
+    cumcheck_ISS = (cumIn_ISS - cumOut_ISS) - (inventory - inventory0_ISS);
+    inv_proj5D_T = inventory;
   end Lumped_ISS;
 
 
@@ -439,10 +501,11 @@ package Generic_ISS_Adapters
     // 实例化 6 组分机理核心
     Generic_ISS.ISS_O_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real m_T_wds, n_wds_T, n_wds_tot;
     Real m_T_tes, n_tes_T, n_tes_tot;

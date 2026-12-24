@@ -2,6 +2,33 @@ package Generic_ISS
   "Generic Hydrogen Isotope Separation System (ISS) High-Fidelity Physics Core Library"
 
   // ========================================================================
+  // 0. 摩尔质量单一来源 (Single Source of Truth for Molar Masses)
+  // ========================================================================
+  // 为什么必须"由原子量导出"、不能写字面量（2026-12-24 闭合整改，PM #T-6871）：
+  //   6 组分质量流 [H2,HD,HT,D2,DT,T2] 的入口侧由原子分数按统计平衡分配后乘 MW[i] 得到，
+  //   而出口与盘存的氚当量却按 (MW_T/MW[i]) 折算。两条路径只有在下面恒等式成立时才自洽：
+  //       MW[H2]=2·MW_H,  MW[HD]=MW_H+MW_D, MW[HT]=MW_H+MW_T,
+  //       MW[D2]=2·MW_D,  MW[DT]=MW_D+MW_T, MW[T2]=2·MW_T
+  //   旧表是十进制约 6 位的字面量（MW[6]=6.03210 而 2·MW_T=6.032098，MW[4]=4.02399 而
+  //   2·MW_D=4.028204，MW[1]=2.01588 而 2·MW_H=2.015650），同核双原子分子不自洽，
+  //   造成入口记账恒偏（100 h 累计 −1.52e-3 g，与网格/容差无关，见
+  //   deliverables/paperA/review/3lc-residual-origin-20261224.md §3.4）。
+  //   故本表由 MW_H/MW_D/MW_T 导出；内核、适配器、B0 集总对照、5D 适配器一律引用本记录，
+  //   不得再写分子量字面量。
+  // 物理约定：
+  //   · 数值取中性原子摩尔质量 (g/mol)，保留原模型 6 位十进制（如 MW_T=3.016049），
+  //     使本表与冻结基线逐位可比；升级到 CODATA 全精度属另一次有界改动（相对 ≤1e-7）。
+  //   · 忽略分子结合能：E_bind/(m·c²) ≈ 2.2 MeV/(4 u · 931.5 MeV/u) ≈ 6e-10，
+  //     远小于本模型 1e-6 的相对精度，故 MW(分子) = Σ MW(原子)。
+  record MolarMassConstants "氢同位素原子/分子摩尔质量 (g/mol)：分子量由原子量导出"
+    constant Real MW_H = 1.007825 "H 原子摩尔质量 (g/mol)";
+    constant Real MW_D = 2.014102 "D 原子摩尔质量 (g/mol)";
+    constant Real MW_T = 3.016049 "T 原子摩尔质量 (g/mol)";
+    constant Real MW[6] = {2.0*MW_H, MW_H + MW_D, MW_H + MW_T, 2.0*MW_D, MW_D + MW_T, 2.0*MW_T}
+      "6 组分分子摩尔质量 [H2,HD,HT,D2,DT,T2] (g/mol)，按原子量求和导出";
+  end MolarMassConstants;
+
+  // ========================================================================
   // 1. 基础物理降阶单元 (Base Units - 6-Species Molecular Basis)
   // 组分索引映射: 1:H2, 2:HD, 3:HT, 4:D2, 5:DT, 6:T2
   // ========================================================================
@@ -28,8 +55,8 @@ package Generic_ISS
     parameter Real T_top = 0 "塔顶温度 (K)" annotation(Evaluate=false);
     parameter Real T_bottom = 0 "塔釜温度 (K)" annotation(Evaluate=false);
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    final parameter Real MW_T = MolarMassConstants.MW_T;
+    final parameter Real MW[6] = MolarMassConstants.MW;
 
     // --- 内部状态与代数变量 ---
     Real I[6](start={0,0,0,0,0,0}) "塔内 6 组分动态持液滞留量 (g)";
@@ -61,8 +88,8 @@ package Generic_ISS
 
   model Equilibrator_0D_6 "6-组分催化同位素交换平衡反应器"
     // 分子摩尔质量 (g/mol): [H2, HD, HT, D2, DT, T2]
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    final parameter Real MW_T = MolarMassConstants.MW_T;
+    final parameter Real MW[6] = MolarMassConstants.MW;
     parameter Real tau = 0.1 "平衡器停留时间常数 (h)" annotation(Evaluate=false);
 
     Modelica.Blocks.Interfaces.RealInput feed[6] "进料 (g/h)"
@@ -122,8 +149,8 @@ package Generic_ISS
 
   model ISS_I_Core "ISS-I 内燃料循环物理核心 (4塔 + 2平衡器)"
     parameter Integer N = 6 "分子组分维度";
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    final parameter Real MW_T = MolarMassConstants.MW_T;
+    final parameter Real MW[6] = MolarMassConstants.MW;
 
     // 纯物理边界端口 (6 维分子质量流 g/h)
     Modelica.Blocks.Interfaces.RealInput feed_TEP[N] "TEP 进料 (进 CD1)";
@@ -174,8 +201,8 @@ package Generic_ISS
 
   model ISS_O_Core "ISS-O 外燃料循环物理核心 (3塔 + 1平衡器)"
     parameter Integer N = 6 "分子组分维度";
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    final parameter Real MW_T = MolarMassConstants.MW_T;
+    final parameter Real MW[6] = MolarMassConstants.MW;
 
     // 纯物理边界端口 (6 维分子质量流 g/h)
     Modelica.Blocks.Interfaces.RealInput feed_WDS[N] "WDS 进料 (进 CD1)";
