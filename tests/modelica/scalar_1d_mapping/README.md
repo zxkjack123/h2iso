@@ -48,6 +48,27 @@ h2iso/tests/modelica/scalar_1d_mapping/
 
 ---
 
+## 二·五、 时间基准（秒制）
+
+Modelica 的 `time` 变量以**秒**为基准，本目录模型自 2026-12-24 起按秒制书写，与
+`cfedr-tritium-models` 仓 `asipp/main`（PR #17）的时间基准一致。三条约定：
+
+1. **对外接口仍是小时**。所有 `parameter`（`t_LOCA`、`t_DD_end`、`T`、`period`、
+   `nbi_T_flow` 等）的量纲与数值都**不变**，用户照旧按小时给；模型内部用
+   `Constants.Seconds_per_hour = 3600` 换算。
+2. **状态导数是秒制**。凡是把「每小时速率」（g/h、1/h、mol/h）写成 `der(state)` 的方程，
+   右端一律除以 `Seconds_per_hour`；`Generic_ISS` 内核的 `der(I)` 用
+   `TimeConstants.Seconds_per_hour`，`Generic_ISS_Adapters` 的审计状态用
+   `Generic_ISS.TimeConstants.Seconds_per_hour`。物理结果与迁移前逐位相同。
+3. **脚本给秒**。`simulate_ssp.mos` 的 `stopTime` 已是 18 000 000 s（= 5000 h）；
+   `numberOfIntervals` 是**段数**（量纲 1），保持 500 不变即保持「每 10 h 一个输出点」。
+   `plot_results.py` 读入后把 `time` 列除以 3600 再画，图轴仍按小时显示。
+
+闭合审计口径不受影响：`closure_ISS` / `cumIn_ISS` / `cumOut_ISS` 的量纲仍是 g，判据阈值不变；
+`defect_ISS` 仍是 g/h（秒制下需要把 `der(inventory)` 乘回 3600 才能与 g/h 的流量相减）。
+
+---
+
 ## 三、 快速运行与验证
 
 ```bash

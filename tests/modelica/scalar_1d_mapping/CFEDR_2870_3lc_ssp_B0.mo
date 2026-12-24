@@ -12,6 +12,8 @@ package CFEDR_3LC_B0 "CFEDR 2870 MW B0 集总对照: 仅 I-ISS 替换为 Generic
     constant Real Hours_per_year(unit="h") = 8760 "Hours in nominal year (365 d × 24 h)";
     constant Real DCF_HT(unit="Sv.Bq-1") = 1.8e-15 "Dose Conversion Factor for HT (inhalation, ICRP 71)";
     constant Real DCF_HTO(unit="Sv.Bq-1") = 1.8e-11 "Dose Conversion Factor for HTO (inhalation, ICRP 71; 10000× HT)";
+    constant Real Seconds_per_hour(unit="s/h") = 3600
+      "Conversion factor hours -> seconds (Modelica \"time\" is in seconds)";
   end Constants;
 
   // [v3.0 T2.3] TritiumStream connector — Sprint 0.5 PoC freeze
@@ -31,10 +33,12 @@ package CFEDR_3LC_B0 "CFEDR 2870 MW B0 集总对照: 仅 I-ISS 替换为 Generic
   block AccidentTrigger "Smooth accident time-window signal generator (pure time-dependent, no state coupling)"
     parameter Real t_trigger(unit="h") = 1e10 "Accident trigger time (default: never)";
     parameter Real dt_window(unit="h") = 1.0  "Accident duration window";
+    constant Real smoothness(unit="1/h") = 200
+      "tanh smoothness coefficient (1/h): transition window ~ 4/smoothness hours";
     Modelica.Blocks.Interfaces.RealOutput trigger "0..1 smooth activation signal";
   equation
-    trigger = 0.5*(1 + tanh(200*(time - t_trigger)))
-            * 0.5*(1 + tanh(200*(t_trigger + dt_window - time)));
+    trigger = 0.5*(1 + tanh(smoothness/Constants.Seconds_per_hour*(time - t_trigger*Constants.Seconds_per_hour)))
+            * 0.5*(1 + tanh(smoothness/Constants.Seconds_per_hour*((t_trigger + dt_window)*Constants.Seconds_per_hour - time)));
     annotation(uses(Modelica(version = "4.0.0")));
   end AccidentTrigger;
 
@@ -82,10 +86,10 @@ package CFEDR_3LC_B0 "CFEDR 2870 MW B0 集总对照: 仅 I-ISS 替换为 Generic
   equation
     inflow = from_plasma;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
   to_coolant = (1 - Trap_fraction - Dust_capture_fraction)*outflow;
@@ -97,8 +101,8 @@ package CFEDR_3LC_B0 "CFEDR 2870 MW B0 集总对照: 仅 I-ISS 替换为 Generic
                + lova_trigger * LOVA_release_rate * inventory;
     // [v3.0 T2.2] mobile+trapped diagnostic ODEs (parallel, no flow coupling to trunk)
     // [v5.7] FIX: uses k_W_uptake*inventory instead of full inflow — prevents phantom mass creation
-    der(inv_W_mobile) = k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile;
-    der(inv_W_trapped) = k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped;
+    der(inv_W_mobile) = (k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile)/Constants.Seconds_per_hour;
+    der(inv_W_trapped) = (k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped)/Constants.Seconds_per_hour;
     inv_W_total = inv_W_mobile + inv_W_trapped;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -155,10 +159,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_plasma;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
   to_coolant = (1 - Trap_fraction - Dust_capture_fraction)*outflow;
@@ -170,8 +174,8 @@ Wall", fontName = "Arial")}),
                + lova_trigger * LOVA_release_rate * inventory;
     // [v3.0 T2.2] mobile+trapped diagnostic ODEs (parallel)
     // [v5.7] FIX: uses k_W_uptake*inventory instead of inflow as W source
-    der(inv_W_mobile) = k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile;
-    der(inv_W_trapped) = k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped;
+    der(inv_W_mobile) = (k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile)/Constants.Seconds_per_hour;
+    der(inv_W_trapped) = (k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped)/Constants.Seconds_per_hour;
     inv_W_total = inv_W_mobile + inv_W_trapped;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -244,20 +248,20 @@ Wall", fontName = "Arial")}),
     // --- Core dynamics (unchanged) ---
     inflow = TBR*pulse;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - to_solid_waste - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - to_solid_waste - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - to_solid_waste - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - to_solid_waste - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_coolant = Fraction_to_Coolant*outflow;
-    DD_T_gen_breed = if time < t_DD_end then P_DD*k_DD_direct*TBR_DD else 0;
+    DD_T_gen_breed = if time < t_DD_end*Constants.Seconds_per_hour then P_DD*k_DD_direct*TBR_DD else 0;
     to_solid_waste = 1e-8*inventory;
     to_TES = (1 - Fraction_to_Coolant)*outflow + DD_T_gen_breed;
     // [v3.0 T2.2] mobile+trapped diagnostic ODEs (parallel)
     // [v5.7] FIX: uses k_W_uptake*inventory instead of inflow as W source
-    der(inv_W_mobile) = k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile;
-    der(inv_W_trapped) = k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped;
+    der(inv_W_mobile) = (k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile)/Constants.Seconds_per_hour;
+    der(inv_W_trapped) = (k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped)/Constants.Seconds_per_hour;
     inv_W_total = inv_W_mobile + inv_W_trapped;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -280,8 +284,8 @@ Wall", fontName = "Arial")}),
     T_permeation_rate = if inventory > Threshold then Epsilon*((inventory - Threshold)/T) else Epsilon*(inventory/T);
     decay_rate = T_decay_loss_rate_BZ;
     // --- Diagnostics ODEs ---
-    der(cumulative_inflow) = inflow;
-    der(cumulative_DD_T_gen_breed) = DD_T_gen_breed;
+    der(cumulative_inflow) = (inflow)/Constants.Seconds_per_hour;
+    der(cumulative_DD_T_gen_breed) = (DD_T_gen_breed)/Constants.Seconds_per_hour;
     annotation(
       Diagram,
       Icon(graphics = {Rectangle(fillColor = {144, 238, 144}, fillPattern = FillPattern.Solid, extent = {{-100, 100}, {100, -100}}), Text(extent = {{-100, 100}, {100, -100}}, textString = "Blanket", fontName = "Arial")}),
@@ -337,17 +341,17 @@ Wall", fontName = "Arial")}),
   equation
     fueling_demand = pulse/(Burn_Fraction*Fueling_Efficiency);
     fueling_demand_out = fueling_demand;
-    DD_T_gen_direct = if time < t_DD_end then P_DD*k_DD_direct else 0;
+    DD_T_gen_direct = if time < t_DD_end*Constants.Seconds_per_hour then P_DD*k_DD_direct else 0;
     inflow = from_FS + DD_T_gen_direct;
-    der(inventory) = inflow - pulse - (1 + Epsilon)*(inventory/T) - inventory*Decay;
+    der(inventory) = (inflow - pulse - (1 + Epsilon)*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
     outflow = inventory/T;
     to_FW = Fraction_to_FW*outflow;
     to_DIV = Fraction_to_DIV*outflow;
     to_PS = (1 - Fraction_to_FW - Fraction_to_DIV)*outflow;
     // [v3.0 T2.2] mobile+trapped diagnostic ODEs (parallel surrogate)
     // [v5.7] FIX: uses k_W_uptake*inventory instead of inflow as W source
-    der(inv_W_mobile) = k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile;
-    der(inv_W_trapped) = k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped;
+    der(inv_W_mobile) = (k_W_uptake*inventory - k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - Constants.Lambda_T*inv_W_mobile)/Constants.Seconds_per_hour;
+    der(inv_W_trapped) = (k_trap*(1 - inv_W_trapped/c_trap_max)*inv_W_mobile - k_detrap*inv_W_trapped - Constants.Lambda_T*inv_W_trapped)/Constants.Seconds_per_hour;
     inv_W_total = inv_W_mobile + inv_W_trapped;
     inv_W_mobile_out = inv_W_mobile;
     // [v3.0 T3.1] species split (no oxidation → all HT)
@@ -355,8 +359,8 @@ Wall", fontName = "Arial")}),
     inv_HTO = 0;
     decay_rate = inventory * Decay + inv_W_mobile * Constants.Lambda_T + inv_W_trapped * Constants.Lambda_T;
     // --- Diagnostics ODEs ---
-    der(cumulative_burn) = pulse;
-    der(cumulative_DD_T_gen_direct) = DD_T_gen_direct;
+    der(cumulative_burn) = (pulse)/Constants.Seconds_per_hour;
+    der(cumulative_DD_T_gen_direct) = (DD_T_gen_direct)/Constants.Seconds_per_hour;
     annotation(
       Diagram,
       Icon(graphics = {Rectangle(fillColor = {255, 182, 193}, fillPattern = FillPattern.Solid, extent = {{-100, 100}, {100, -100}}), Text(extent = {{-100, 100}, {100, -100}}, textString = "Plasma", fontName = "Arial")}),
@@ -379,7 +383,8 @@ Wall", fontName = "Arial")}),
   protected
     Real T_width(unit="h") = period*width/100 "脉冲宽度时间";
   equation
-    y1 = offset + (if time < startTime then 0 else if nperiod == 0 then 0 else if nperiod > 0 and floor((time - startTime)/period) > nperiod then 0 else if mod(time - startTime, period) <= T_width then amplitude else 0);
+    // 秒制时间基准：time 为秒，startTime / period / T_width 仍以小时为外部接口，故逐项 ×Seconds_per_hour（商与余数的量纲均为 1，与 cfedr asiPP/main 同式）。
+    y1 = offset + (if time < startTime*Constants.Seconds_per_hour then 0 else if nperiod == 0 then 0 else if nperiod > 0 and floor((time - startTime*Constants.Seconds_per_hour)/(period*Constants.Seconds_per_hour)) > nperiod then 0 else if mod(time - startTime*Constants.Seconds_per_hour, period*Constants.Seconds_per_hour) <= T_width*Constants.Seconds_per_hour then amplitude else 0);
     y2 = y1;
     annotation(
       Icon(coordinateSystem(preserveAspectRatio = true, extent = {{-100, -100}, {100, 100}}), graphics = {Rectangle(extent = {{-100, 100}, {100, -100}}), Text(extent = {{-100, 100}, {100, -100}}, textString = "Pulse")}),
@@ -410,10 +415,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_plasma;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_tep = outflow;
@@ -453,10 +458,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_pump;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_SDS = DIR*outflow;
@@ -490,10 +495,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_BZ;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_TES = outflow;
@@ -526,10 +531,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_TES_gas;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_O_ISS = outflow;
@@ -576,10 +581,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_coolant_FW + from_coolant_DIV + from_ISS + from_VDS + from_SC + from_TC;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_OISS = (1 - Fraction_to_Liquid)*outflow;
@@ -619,10 +624,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_FW;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_CPS_PFC = Fraction_to_CPS_PFC*outflow;
@@ -667,10 +672,10 @@ Wall", fontName = "Arial")}),
     inventory_out = inventory;
     inflow = from_DIV;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - hx_loss - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - hx_loss - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - hx_loss - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - hx_loss - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_CPS_PFC = Fraction_to_CPS_PFC*outflow;
@@ -707,10 +712,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_coolant_FW + from_coolant_DIV;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_OISS = outflow;
@@ -746,10 +751,10 @@ Wall", fontName = "Arial")}),
     inventory_out = inventory;
     inflow = from_BZ;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - hx_loss - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - hx_loss - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - hx_loss - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - hx_loss - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_CPS_BZ = outflow;
@@ -782,10 +787,10 @@ Wall", fontName = "Arial")}),
   equation
     inflow = from_coolant;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_OISS = outflow;
@@ -829,7 +834,7 @@ Wall", fontName = "Arial")}),
     target_inventory = demand_from_plasma*T;
     outflow = demand_from_plasma;
     inflow = outflow + Epsilon*outflow + inventory*Decay + (target_inventory - inventory)/Refill_T;
-    der(inventory) = inflow - (1 + Epsilon)*outflow - inventory*Decay;
+    der(inventory) = (inflow - (1 + Epsilon)*outflow - inventory*Decay)/Constants.Seconds_per_hour;
     from_SDS = inflow;
   to_plasma = outflow;
   to_VDS = Epsilon*EtoV*outflow;
@@ -864,7 +869,7 @@ Wall", fontName = "Arial")}),
     inflow = from_ISS + from_OISS + from_TEP;
     outflow = to_FS;
     der_sds = inflow - (1 + Epsilon)*outflow - inventory*Decay;
-    der(inventory) = inflow - (1 + Epsilon)*outflow - inventory*Decay;
+    der(inventory) = (inflow - (1 + Epsilon)*outflow - inventory*Decay)/Constants.Seconds_per_hour;
     to_VDS = Epsilon*EtoV*outflow;
     to_Secondary = Epsilon*(1 - EtoV)*outflow;
     when inventory >= DoubleInventory then
@@ -924,16 +929,16 @@ Wall", fontName = "Arial")}),
            + from_Coolant_FW + from_Coolant_DIV + from_CPS_PFC + from_Coolant_sCO2
            + from_CPS_BZ + from_I_ISS + from_FS + from_SDS + from_Dust;
     if inventory > Threshold then
-      der(inventory) = inflow - outflow - Leak_to_L3*inventory - inventory*Decay;
+      der(inventory) = (inflow - outflow - Leak_to_L3*inventory - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Leak_to_L3*inventory - inventory*Decay;
+      der(inventory) = (inflow - Leak_to_L3*inventory - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_WDS = outflow;
     to_Tertiary = Leak_to_L3*inventory;
     r_ox = k0_ox * Modelica.Math.exp(-Ea_ox / (8.314 * T_room)) * inv_HT * O2_conc;
-    der(inv_HTO) = r_ox - Leak_to_L3*inv_HTO - (if inventory > 1e-20 then outflow*(inv_HTO/inventory) else 0) - inv_HTO*Decay;
+    der(inv_HTO) = (r_ox - Leak_to_L3*inv_HTO - (if inventory > 1e-20 then outflow*(inv_HTO/inventory) else 0) - inv_HTO*Decay)/Constants.Seconds_per_hour;
     inv_HT = inventory - inv_HTO;
     decay_rate = inventory * Decay;
     annotation(uses(Modelica(version = "4.0.0")));
@@ -968,13 +973,13 @@ Wall", fontName = "Arial")}),
     Real r_ox(unit="g/h") "HT→HTO oxidation rate";
   equation
     inflow = from_Secondary + from_Maintenance + from_VDS;
-    der(inventory) = inflow - Ventilation_rate*inventory - inventory*Decay;
+    der(inventory) = (inflow - Ventilation_rate*inventory - inventory*Decay)/Constants.Seconds_per_hour;
     outflow = Ventilation_rate*inventory;
     to_WDS = outflow*(1 - 1/DF);
     to_Stack = outflow/DF;
     // [v3.0 T3.2] oxidation: HT + O2 → HTO
     r_ox = k0_ox * Modelica.Math.exp(-Ea_ox / (8.314 * T_room)) * inv_HT * O2_conc;
-    der(inv_HTO) = r_ox - Ventilation_rate*inv_HTO - inv_HTO*Decay;
+    der(inv_HTO) = (r_ox - Ventilation_rate*inv_HTO - inv_HTO*Decay)/Constants.Seconds_per_hour;
     inv_HT = inventory - inv_HTO;
     decay_rate = inventory * Decay;
     annotation(uses(Modelica(version = "4.0.0")));
@@ -995,7 +1000,7 @@ Wall", fontName = "Arial")}),
     Real inv_HTO (unit="g", start = 0) "HTO species inventory";
   equation
     release_rate = from_Tertiary + from_HX + from_HX_water;
-    der(cumulative_release) = release_rate;
+    der(cumulative_release) = (release_rate)/Constants.Seconds_per_hour;
     cumulative_release_out = cumulative_release;
     when cumulative_release >= Annual_Limit then
       terminate("Annual tritium release limit exceeded");
@@ -1019,7 +1024,7 @@ Wall", fontName = "Arial")}),
     Real inv_HTO (unit="g", start = 0) "HTO species inventory";
   equation
     release_rate = from_WDS;
-    der(cumulative_release) = release_rate;
+    der(cumulative_release) = (release_rate)/Constants.Seconds_per_hour;
     cumulative_release_out = cumulative_release;
     when cumulative_release >= Annual_Limit_Liquid then
       terminate("Annual liquid tritium release limit exceeded");
@@ -1074,7 +1079,7 @@ Wall", fontName = "Arial")}),
   equation
     permeation_flux = k_Henry/PRF_coating * coolant_inventory;
     permeation_flux_out = permeation_flux;
-    der(inventory) = permeation_flux - inventory/T_secondary;
+    der(inventory) = (permeation_flux - inventory/T_secondary)/Constants.Seconds_per_hour;
     to_Stack = inventory/T_secondary;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -1101,7 +1106,7 @@ Wall", fontName = "Arial")}),
   equation
     permeation_flux = k_perm/PRF_coating * coolant_inventory;
     permeation_flux_out = permeation_flux;
-    der(inventory) = permeation_flux - inventory/T_secondary;
+    der(inventory) = (permeation_flux - inventory/T_secondary)/Constants.Seconds_per_hour;
     to_Stack = inventory/T_secondary;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -1137,7 +1142,7 @@ Wall", fontName = "Arial")}),
            + from_DIV_outflow
            + from_BZ_outflow
            + from_Dust;
-    der(inventory) = inflow - to_Tertiary - inventory*Decay;
+    der(inventory) = (inflow - to_Tertiary - inventory*Decay)/Constants.Seconds_per_hour;
     to_Tertiary = Release_fraction * inventory / Maintenance_interval;
     // [v3.0 T3.1] species split (no oxidation → all HT)
     inv_HT = inventory;
@@ -1202,7 +1207,7 @@ Wall", fontName = "Arial")}),
     Real decay_rate(unit="g/h") "Tritium decay loss rate for auditor";
   equation
     // Dust mass grows monotonically with operation (unchanged)
-    der(dust_mass) = erosion_rate_FW + erosion_rate_DIV;
+    der(dust_mass) = (erosion_rate_FW + erosion_rate_DIV)/Constants.Seconds_per_hour;
     // Total inventory alias
     inv_dust = inv_mobile + inv_trapped;
     // Outflows: routine from mobile; maintenance from both; LOCA differentiated
@@ -1211,7 +1216,7 @@ Wall", fontName = "Arial")}),
     dust_release_rate = loca_trigger * (f_loca_mobile * inv_mobile + f_loca_trapped * inv_trapped);
     to_Secondary = dust_release_rate;
   // [v3.0 T4.2] Mobile state: audited PFC dust capture, trapping loss, routine release, LOCA release
-  der(inv_mobile) = from_FW_outflow
+  der(inv_mobile) = (from_FW_outflow
           + from_DIV_outflow
                     + from_PMI
                     + k_detrap * inv_trapped
@@ -1219,17 +1224,17 @@ Wall", fontName = "Arial")}),
                     - f_resuspend * inv_mobile
                     - (1/T_maintain) * inv_mobile
                     - loca_trigger * f_loca_mobile * inv_mobile
-                    - inv_mobile * Decay;
+                    - inv_mobile * Decay)/Constants.Seconds_per_hour;
     // [v3.0 T4.2] Trapped state: trapping gain, detrapping loss, maintenance, LOCA slow release
-    der(inv_trapped) = k_trap * (1 - inv_trapped/c_trap_max) * inv_mobile
+    der(inv_trapped) = (k_trap * (1 - inv_trapped/c_trap_max) * inv_mobile
                      - k_detrap * inv_trapped
                      - (1 - f_desorbed)/T_maintain * inv_trapped
                      - f_desorbed/T_maintain * inv_trapped
                      - loca_trigger * f_loca_trapped * inv_trapped
-                     - inv_trapped * Decay;
+                     - inv_trapped * Decay)/Constants.Seconds_per_hour;
     // Cumulative audit traces
-    der(cumulative_to_VDS) = to_VDS;
-    der(cumulative_to_SW) = to_Solid_Waste;
+    der(cumulative_to_VDS) = (to_VDS)/Constants.Seconds_per_hour;
+    der(cumulative_to_SW) = (to_Solid_Waste)/Constants.Seconds_per_hour;
     // Administrative limit guard
     when dust_mass >= Admin_Limit_dust then
       terminate("ITER administrative tritiated-dust limit (670 kg W dust) exceeded");
@@ -1294,10 +1299,10 @@ Wall", fontName = "Arial")}),
           + from_TES_gas + from_CPS_PFC + from_TES + from_ISS + from_SDS + from_OISS + from_WDS
            + from_sCO2 + from_CPS_BZ + from_Dust;
     if inventory > Threshold then
-      der(inventory) = inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay;
+      der(inventory) = (inflow - (1 + Epsilon)*((inventory - Threshold)/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = (inventory - Threshold)/T;
     else
-      der(inventory) = inflow - Epsilon*(inventory/T) - inventory*Decay;
+      der(inventory) = (inflow - Epsilon*(inventory/T) - inventory*Decay)/Constants.Seconds_per_hour;
       outflow = 0;
     end if;
     to_WDS = outflow;

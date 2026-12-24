@@ -29,6 +29,19 @@ package Generic_ISS
   end MolarMassConstants;
 
   // ========================================================================
+  // 0b. 时间基准常量 (Time Base)
+  // ========================================================================
+  // Modelica 的 `time` 变量以**秒**为基准，而本内核的全部速率/滞留时间参数
+  // （feed[i] 的 g/h、tau 的 h、outflow 的 g/h）仍按**小时**定义——这是对外接口，
+  // 不因时间基准迁移而改变。故 `der(state)` 的小时制 RHS 必须除以本常量才与秒制 time 自洽。
+  // 与 cfedr-tritium-models `asipp/main`（PR #17，2026-12）的 `Constants.Seconds_per_hour`
+  // 同值同义，避免两仓对"一小时"给出两个数。
+  record TimeConstants "时间基准换算常量"
+    constant Real Seconds_per_hour(unit="s/h") = 3600
+      "Conversion factor hours -> seconds (Modelica 'time' is in seconds)";
+  end TimeConstants;
+
+  // ========================================================================
   // 1. 基础物理降阶单元 (Base Units - 6-Species Molecular Basis)
   // 组分索引映射: 1:H2, 2:HD, 3:HT, 4:D2, 5:DT, 6:T2
   // ========================================================================
@@ -66,7 +79,7 @@ package Generic_ISS
   equation
     for i in 1:6 loop
       // 1. 动态质量守恒：流入 - 流出 = 滞留量导数
-      der(I[i]) = feed[i] - outflow[i];
+      der(I[i]) = (feed[i] - outflow[i])/TimeConstants.Seconds_per_hour;
 
       // 2. 一阶水力学滞后
       outflow[i] = I[i] / max(tau, 1e-4);
@@ -109,7 +122,7 @@ package Generic_ISS
   equation
     // 1. 动态持液滞留
     for i in 1:6 loop
-      der(I[i]) = feed[i] - flow_hold[i];
+      der(I[i]) = (feed[i] - flow_hold[i])/TimeConstants.Seconds_per_hour;
       flow_hold[i] = I[i] / max(tau, 1e-4);
       n_in[i] = flow_hold[i] / MW[i];
     end for;
