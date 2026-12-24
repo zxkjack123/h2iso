@@ -59,7 +59,9 @@ class ColumnSpec:
     eos: str = "souers"  # "souers" (default), "peng-robinson", or "wang2022"
     geometry: ColumnGeometry | None = None  # real hardware (holdup / HETP use)
     efficiency: EfficiencySpec | None = None  # stage efficiency; None = ideal stages
-    pressure_ends: tuple[float, float] | None = None  # (top_Pa, bottom_Pa) linear profile
+    pressure_ends: tuple[float, float] | None = (
+        None  # (top_Pa, bottom_Pa) linear profile
+    )
 
     def stage_pressures(self) -> np.ndarray:
         """Return stage-by-stage pressure array (Pa), uniform or linearly interpolated."""

@@ -129,7 +129,9 @@ class ColumnUnit(UnitOp):
                 latent = h_v - liquid_enthalpy_numeric(t_sat, z)
                 if latent <= 0 or not np.isfinite(latent):
                     raise ValueError(f"Invalid latent enthalpy on {name}")
-                feed.quality = (h_v - vapor_enthalpy_numeric(stream.temperature, z)) / latent
+                feed.quality = (
+                    h_v - vapor_enthalpy_numeric(stream.temperature, z)
+                ) / latent
 
         total_flow = sum(f.flow for f in feeds)
         z_avg = np.zeros(N_SPECIES)
