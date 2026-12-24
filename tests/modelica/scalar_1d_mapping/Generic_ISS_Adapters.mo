@@ -238,7 +238,7 @@ package Generic_ISS_Adapters
     //   ① nbi_T_flow : 氚当量质量流量，g-T/h。这是全模型的"氚记账"标量，与 from_TEP 同量纲。
     //   ② nbi_mol_tot: 混合气总摩尔流量，mol/h（D2+DT 全部）。由 ① 经 98%D2/2%DT 折算得到。
     //   ③ 各分量      : 6 维分子质量流量，g/h（core.feed_NBI 的口径）。
-    // 折算推导（与下方方程 :289 逐字一致，勿凭记忆复现）：
+    // 折算推导（与下方 n_NBI_tot 赋值式逐字一致——按标识符定位，勿按行号）：
     //   每分子 DT 恰含 1 个 T 原子 ⇒ T 原子摩尔流量 = x_DT*N [mol-T/h]
     //   ⇒ 氚质量流量 m_T = x_DT*N*MW_T [g-T/h]
     //   ⇒ N = nbi_T_flow/(x_DT*MW_T)。默认 nbi_T_flow=4.85 g/h ⇒ N = 4.85/(0.02*3.016049)
