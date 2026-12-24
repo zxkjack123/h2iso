@@ -5,11 +5,14 @@ self-contained YAML-subset reader (no third-party ``yaml`` dependency, no
 network) and asserts that the CI determinism fixes stay in place:
 
 1. the ``test`` job maps each Python version to its own constraints file;
-2. the ``test-solver`` job (3.11) uses the 3.11 constraints file;
-3. ``benchmark`` and ``e2e-modelica`` install the ``solver`` extra;
-4. the OpenModelica apt key comes from the verified URL, not the dead ones;
-5. the ``lint-and-fast-test`` job pins its dependencies for determinism;
-6. the ``e2e-modelica`` job installs the Modelica Standard Library (apt ``omc``
+2. the supported floor is 3.11 (3.9/3.10 are EOL and must not return);
+3. ``pyproject.toml`` agrees with the matrix (``requires-python``, ruff target);
+4. the ``test-solver`` job (3.11) uses the 3.11 constraints file;
+5. ``benchmark`` and ``e2e-modelica`` install the ``solver`` extra;
+6. the OpenModelica apt key comes from the verified URL, not the dead ones;
+7. the ``lint-and-fast-test`` job pins its dependencies for determinism;
+8. ``security-audit`` fails on its own merits instead of being masked;
+9. the ``e2e-modelica`` job installs the Modelica Standard Library (apt ``omc``
    alone does not ship it) and verifies it loaded.
 """
 
@@ -18,8 +21,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import tomllib
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+PYPROJECT_TOML = REPO_ROOT / "pyproject.toml"
 CONSTRAINTS_DIR = REPO_ROOT / "constraints"
 
 VERIFIED_OM_KEY_URL = "https://build.openmodelica.org/apt/openmodelica.asc"
@@ -99,13 +105,53 @@ def test_test_job_maps_each_python_to_its_own_constraints():
     mapping = {e.get("python-version"): e.get("constraints") for e in entries}
 
     expected = {
-        "3.9": "constraints/py3.9.txt",
         "3.11": "constraints/py3.11.txt",
-        "3.12": "constraints/ci-3.12.txt",
+        "3.12": "constraints/py3.12.txt",
+        # 3.13 is deliberately unpinned (no verified resolution exists for it);
+        # an empty string is the marker for "install without -c".
+        "3.13": "",
     }
     assert mapping == expected, f"matrix include mapping mismatch: {mapping!r}"
-    for path in expected.values():
+    for path in (p for p in expected.values() if p):
         assert (REPO_ROOT / path).is_file(), f"missing constraints file: {path}"
+
+
+def test_supported_python_floor_is_311():
+    """3.9/3.10 are EOL and must not come back into the matrix by accident."""
+    block = _job_block(_ci_text(), "test")
+    entries = _list_of_mappings(block, "include")
+    versions = sorted(e.get("python-version", "") for e in entries)
+    assert versions == ["3.11", "3.12", "3.13"], (
+        f"test matrix must cover exactly 3.11/3.12/3.13; found {versions!r}"
+    )
+    assert not (CONSTRAINTS_DIR / "py3.9.txt").exists(), (
+        "constraints/py3.9.txt must stay deleted: Python 3.9 is EOL and the "
+        "project no longer supports it (requires-python >=3.11)"
+    )
+
+
+def test_pyproject_agrees_with_the_supported_floor():
+    """Metadata is what users and index filters read: it must not drift.
+
+    ``requires-python``, the ruff target and the version classifiers are three
+    independent declarations of the same fact; before this PR they still said
+    3.9 while the matrix was being changed.
+    """
+    data = tomllib.loads(PYPROJECT_TOML.read_text(encoding="utf-8"))
+    project = data["project"]
+
+    assert project["requires-python"] == ">=3.11"
+    assert data["tool"]["ruff"]["target-version"] == "py311"
+
+    classifiers = project["classifiers"]
+    for minor in ("3.11", "3.12", "3.13"):
+        assert f"Programming Language :: Python :: {minor}" in classifiers, (
+            f"missing classifier for Python {minor}; found {classifiers!r}"
+        )
+    for gone in ("3.9", "3.10"):
+        assert f"Programming Language :: Python :: {gone}" not in classifiers, (
+            f"classifier for EOL Python {gone} must be removed"
+        )
 
 
 def test_test_solver_job_uses_py311_constraints():
@@ -146,8 +192,8 @@ def test_benchmark_and_e2e_pin_dependencies():
             ln for ln in block.splitlines() if "pip install" in ln and " -e " in ln
         ]
         assert installs, f"no editable install found in job {job!r}"
-        assert any("-c constraints/ci-3.12.txt" in ln for ln in installs), (
-            f"job {job!r} must pin dependencies with `-c constraints/ci-3.12.txt` "
+        assert any("-c constraints/py3.12.txt" in ln for ln in installs), (
+            f"job {job!r} must pin dependencies with `-c constraints/py3.12.txt` "
             f"so its casadi matches the unified 3.7.2; found: {installs!r}"
         )
 
@@ -165,9 +211,41 @@ def test_openmodelica_key_uses_verified_url():
 def test_lint_job_pins_dependencies_for_determinism():
     block = _job_block(_ci_text(), "lint-and-fast-test")
 
-    assert "constraints/ci-3.12.txt" in block, (
-        "lint-and-fast-test must consume constraints/ci-3.12.txt so its ruff "
+    assert "constraints/py3.12.txt" in block, (
+        "lint-and-fast-test must consume constraints/py3.12.txt so its ruff "
         "version matches the pinned legs"
+    )
+
+
+def test_security_audit_does_not_mask_its_own_result():
+    """Job-level ``continue-on-error`` hides the audit without fixing it.
+
+    It stops the *workflow run* from failing, but the job's own conclusion is
+    still ``failure``, which is what a PR displays.  Measured on PR #9 (run
+    51541104325): ``security-audit`` reported ``conclusion=failure`` while
+    ``continue-on-error: true`` was in place.  So the audit must instead pass
+    on its merits, with any unfixable advisory excluded by name.
+    """
+    block = _job_block(_ci_text(), "security-audit")
+
+    # Match the YAML key, not the prose in the comments above it.
+    assert not re.search(r"^\s*continue-on-error\s*:", block, re.MULTILINE), (
+        "security-audit must not use continue-on-error: it conceals the result "
+        "instead of fixing it — exclude a specific advisory with --ignore-vuln"
+    )
+    audit_lines = [
+        ln
+        for ln in block.splitlines()
+        if "pip-audit " in ln or ln.strip() == "pip-audit"
+    ]
+    assert audit_lines, "security-audit must actually run pip-audit"
+    assert any("--ignore-vuln" in ln for ln in audit_lines), (
+        "an advisory with no fixed release must be excluded explicitly with "
+        f"--ignore-vuln; found: {audit_lines!r}"
+    )
+    assert "CVE-2026-137940" in block, (
+        "the exclude list must name CVE-2026-137940 (pillow, no patched "
+        "version as of 2026-12-24)"
     )
 
 

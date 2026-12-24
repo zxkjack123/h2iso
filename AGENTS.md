@@ -24,10 +24,10 @@ L2 (steady-state MESH) layers of the tricys multi-fidelity distillation framewor
 
 ## Tech Stack
 
-- **Language**: Python 3.9+ (targets 3.9, tested on 3.9/3.11/3.12)
-- **Core deps**: numpy >=1.22, scipy >=1.8
-- **Solver**: CasADi >=3.6 (optional, for MESH solver)
-- **Dev**: pytest, pytest-cov, pytest-benchmark, ruff, hypothesis
+- **Language**: Python 3.11+ (tested on 3.11/3.12/3.13; 3.9/3.10 are EOL and unsupported)
+- **Core deps**: numpy >=1.26, scipy >=1.11
+- **Solver**: CasADi >=3.7 (optional, for MESH solver)
+- **Dev**: pytest >=8, pytest-cov, pytest-benchmark >=5, ruff >=0.15, hypothesis
 - **Docs**: mkdocs-material, mkdocstrings
 - **Integration**: OpenModelica (e2e tests), tricys (L3+ dynamic layer)
 
@@ -68,7 +68,7 @@ mkdocs serve
 
 ## Conventions
 
-- Code style: ruff with `target-version = "py39"`, `line-length = 88`
+- Code style: ruff with `target-version = "py311"`, `line-length = 88`
 - Lint rules: E, F, W, I (isort), UP (pyupgrade); E501 ignored
 - Test markers: `slow` (CasADi solver tests), `benchmark` (performance regression)
 - Default pytest excludes `tests/benchmark` and `tests/e2e` via `addopts`

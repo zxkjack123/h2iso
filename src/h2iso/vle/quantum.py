@@ -17,13 +17,12 @@ References:
 from __future__ import annotations
 
 import json
-from typing import Union
 
 import numpy as np
 
 from h2iso._data import data_path
 
-Numeric = Union[float, np.ndarray]
+Numeric = float | np.ndarray
 
 
 def _load_quantum_params() -> dict:
