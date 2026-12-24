@@ -138,8 +138,7 @@ def main(paths):
             r["closure"], r["rel"], r["max_defect"], r["max_cumcheck"], r["resid_post"], r["trap_max"],
             "PASS" if r["passed"] else "FAIL"))
     print()
-    print("判据：|closure| ≤ {:g} g 且 rel ≤ {:g} 且 max|cumcheck| ≤ max({:g} g, {:g}·cumIn)".format(
-        TOL_ABS_G, TOL_REL, TOL_CUM_ABS, TOL_CUM_REL))
+    print(f"判据：|closure| ≤ {TOL_ABS_G:g} g 且 rel ≤ {TOL_REL:g} 且 max|cumcheck| ≤ max({TOL_CUM_ABS:g} g, {TOL_CUM_REL:g}·cumIn)")
     print("      （closure / cumcheck 均为模型积分状态，非后处理采样）")
     print("postproc[g] = 后处理梯形积分残差，**仅诊断**，不得作闭合指标。")
     bad = [r["case"] for r in res if r.get("legacy") or not r["passed"]]
