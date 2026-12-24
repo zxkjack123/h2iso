@@ -20,6 +20,7 @@ Usage:
   python3 migrate_seconds.py 3lc      <model.mo> [more.mo ...]
   python3 migrate_seconds.py der-only --symbol Seconds_per_hour <model.mo> [...]
 """
+
 from __future__ import annotations
 
 import sys
@@ -54,7 +55,7 @@ def wrap_der_rhs(src: str, symbol: str) -> tuple[str, int]:
         m = k + 1
         while src[m] in " \t":
             m += 1
-        assert src[m] == "=", f"unexpected text after der(): {src[j:j + 40]!r}"
+        assert src[m] == "=", f"unexpected text after der(): {src[j : j + 40]!r}"
         m += 1
         while src[m] in " \t\r\n":
             m += 1
@@ -98,10 +99,11 @@ def migrate_3lc(src: str) -> tuple[str, dict[str, int]]:
     )
     assert src.count(old_trigger) == 1, "AccidentTrigger equation not found verbatim"
     src = src.replace(old_trigger, new_trigger, 1)
-    old_decl = '    parameter Real dt_window(unit="h") = 1.0  "Accident duration window";\n'
+    old_decl = (
+        '    parameter Real dt_window(unit="h") = 1.0  "Accident duration window";\n'
+    )
     new_decl = (
-        old_decl
-        + '    constant Real smoothness(unit="1/h") = 200\n'
+        old_decl + '    constant Real smoothness(unit="1/h") = 200\n'
         '      "tanh smoothness coefficient (1/h): transition window ~ 4/smoothness hours";\n'
     )
     assert src.count(old_decl) == 1
@@ -121,9 +123,21 @@ def migrate_3lc(src: str) -> tuple[str, dict[str, int]]:
     new_y1 = (
         "    // 秒制时间基准：time 为秒，startTime / period / T_width 仍为小时（外部接口），\n"
         "    // 故逐项 ×Seconds_per_hour；商与余数的量纲均为 1，与 cfedr asiPP/main 同式。\n"
-        "    y1 = offset + (if time < startTime*" + S3 + " then 0 else if nperiod == 0 then 0 "
-        "else if nperiod > 0 and floor((time - startTime*" + S3 + ")/(period*" + S3 + ")) > nperiod then 0 "
-        "else if mod(time - startTime*" + S3 + ", period*" + S3 + ") <= T_width*" + S3 + " then amplitude else 0);"
+        "    y1 = offset + (if time < startTime*"
+        + S3
+        + " then 0 else if nperiod == 0 then 0 "
+        "else if nperiod > 0 and floor((time - startTime*"
+        + S3
+        + ")/(period*"
+        + S3
+        + ")) > nperiod then 0 "
+        "else if mod(time - startTime*"
+        + S3
+        + ", period*"
+        + S3
+        + ") <= T_width*"
+        + S3
+        + " then amplitude else 0);"
     )
     assert src.count(old_y1) == 1, "Pulse y1 equation not found verbatim"
     src = src.replace(old_y1, new_y1, 1)

@@ -22,6 +22,7 @@
     python3 run_case.py --model b1 --hours 100 --intervals 2000 --tol 1e-6 --nbi 4.85 --outdir /tmp/x
     python3 run_case.py --model b0 --hours 5000 --intervals 5000 --nbi 0 --i-init 5709.52 --outdir /tmp/y
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,8 +49,15 @@ VARIABLE_FILTER = (
 )
 
 
-def build_mos(topfile: Path, model: str, stop_s: float, nint: int, tol: float,
-              override: Path | None, prefix: str) -> str:
+def build_mos(
+    topfile: Path,
+    model: str,
+    stop_s: float,
+    nint: int,
+    tol: float,
+    override: Path | None,
+    prefix: str,
+) -> str:
     ovr = "" if override is None else f', simflags = "-overrideFile {override}"'
     return (
         f'loadFile("{SRC_DEFAULT / "Generic_ISS.mo"}");\n'
@@ -80,19 +88,31 @@ def read_res(csv_path: Path) -> tuple[dict[str, int], list[list[str]]]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--model", choices=sorted(MODELS), required=True)
     ap.add_argument("--hours", type=float, default=100.0, help="物理时长 [h]")
-    ap.add_argument("--intervals", type=int, default=2000, help="区间段数（量纲 1，不随秒制换算）")
+    ap.add_argument(
+        "--intervals", type=int, default=2000, help="区间段数（量纲 1，不随秒制换算）"
+    )
     ap.add_argument("--tol", type=float, default=1e-6)
-    ap.add_argument("--nbi", type=float, default=4.85, help="i_iss.nbi_T_flow [g-T/h]（小时接口，不换算）")
+    ap.add_argument(
+        "--nbi",
+        type=float,
+        default=4.85,
+        help="i_iss.nbi_T_flow [g-T/h]（小时接口，不换算）",
+    )
     ap.add_argument("--i-init", type=float, default=6100.0, help="I_init_SDS [g]")
     ap.add_argument("--outdir", type=Path, required=True)
     ap.add_argument("--prefix", default=None)
     ap.add_argument("--src", type=Path, default=SRC_DEFAULT)
     ap.add_argument("--omc", default=OMC_DEFAULT)
-    ap.add_argument("--raw-seconds", action="store_true",
-                    help="stopTime/numberOfIntervals 直接按秒传入，不再 ×3600")
+    ap.add_argument(
+        "--raw-seconds",
+        action="store_true",
+        help="stopTime/numberOfIntervals 直接按秒传入，不再 ×3600",
+    )
     args = ap.parse_args(argv)
 
     topfile = args.src / MODELS[args.model][0]
@@ -106,7 +126,9 @@ def main(argv: list[str]) -> int:
 
     # 覆盖文件：以 override_cycle_b0b1.txt（135 行，含 I_init_SDS 与 nbi 两行）为底，
     # 只改这两行，避免手写 133 行塔参数。
-    base = (args.src / "override_cycle_b0b1.txt").read_text(encoding="utf-8").splitlines()
+    base = (
+        (args.src / "override_cycle_b0b1.txt").read_text(encoding="utf-8").splitlines()
+    )
     lines = []
     for ln in base:
         if ln.startswith("I_init_SDS="):
@@ -122,10 +144,18 @@ def main(argv: list[str]) -> int:
     nint = args.intervals
 
     mos = args.outdir / f"{prefix}.mos"
-    mos.write_text(build_mos(topfile, model, stop_s, nint, args.tol, override.resolve(), prefix),
-                   encoding="utf-8")
+    mos.write_text(
+        build_mos(topfile, model, stop_s, nint, args.tol, override.resolve(), prefix),
+        encoding="utf-8",
+    )
 
-    res = subprocess.run([args.omc, mos.name], cwd=args.outdir, capture_output=True, text=True, timeout=3000)
+    res = subprocess.run(
+        [args.omc, mos.name],
+        cwd=args.outdir,
+        capture_output=True,
+        text=True,
+        timeout=3000,
+    )
     if res.returncode != 0:
         print(f"[ERROR] omc rc={res.returncode}", file=sys.stderr)
         print(res.stdout[-4000:], res.stderr[-2000:], file=sys.stderr)
@@ -153,16 +183,24 @@ def main(argv: list[str]) -> int:
         return {"min": min, "max": max}.get(mode, max)(vs)
 
     t_end_h = float(last[0]) / 3600.0
-    print(f"[{prefix}] rows={len(rows)} t_end={t_end_h:.6f} h (={float(last[0]):.6g} s)")
+    print(
+        f"[{prefix}] rows={len(rows)} t_end={t_end_h:.6f} h (={float(last[0]):.6g} s)"
+    )
     print(f"  stopTime={stop_s:g} s  numberOfIntervals={nint}  tolerance={args.tol:g}")
     print(f"  nbi_T_flow={args.nbi:g} g/h  I_init_SDS={args.i_init:g} g")
-    print(f"  I_end  = i_iss.inventory        {val('i_iss.inventory'): .12e} g   <- 台账 I_end 口径")
+    print(
+        f"  I_end  = i_iss.inventory        {val('i_iss.inventory'): .12e} g   <- 台账 I_end 口径"
+    )
     print(f"  cumIn  = i_iss.cumIn_ISS        {val('i_iss.cumIn_ISS'): .12e} g")
     print(f"  cumOut = i_iss.cumOut_ISS       {val('i_iss.cumOut_ISS'): .12e} g")
     print(f"  closure= i_iss.closure_ISS      {val('i_iss.closure_ISS'): .3e} g")
-    print(f"  max|cumcheck|                   {max(abs(float(r[idx['i_iss.cumcheck_ISS']])) for r in rows) if 'i_iss.cumcheck_ISS' in idx else float('nan'): .3e} g")
+    print(
+        f"  max|cumcheck|                   {max(abs(float(r[idx['i_iss.cumcheck_ISS']])) for r in rows) if 'i_iss.cumcheck_ISS' in idx else float('nan'): .3e} g"
+    )
     print(f"  SDS 库存末端 = sds.inventory    {val('sds.inventory'): .12e} g")
-    print(f"  min SDS = sds.inventory  min    {extreme('sds.inventory', 'min'): .6e} g  (I_m 判据: ≥0 可行)")
+    print(
+        f"  min SDS = sds.inventory  min    {extreme('sds.inventory', 'min'): .6e} g  (I_m 判据: ≥0 可行)"
+    )
     print(f"  CSV: {csv_path}")
     return 0
 
