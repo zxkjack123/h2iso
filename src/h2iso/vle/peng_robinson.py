@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from h2iso.species import N_SPECIES, SPECIES_ORDER
+from h2iso.species import SPECIES_ORDER
 
 # ── Pure-component parameters for 6 H-isotopologues ──────────────────
 # Critical temperature (K), critical pressure (Pa), acentric factor.
@@ -133,11 +133,12 @@ def _z_factor(T: float, P: float, x: np.ndarray) -> tuple[float, float]:
     c_coeff = -(A * B - B**2 - B**3)
 
     roots = _cubic_roots(a_coeff, b_coeff, c_coeff)
-    if len(roots) == 0:
-        return 1.0, 1.0  # ideal gas fallback
+    valid = roots[roots > B * 1.000001]
+    if len(valid) == 0:
+        return max(B * 1.01, 1.0), max(B * 1.01, 1.0)
 
-    Z_min = float(np.min(roots[roots > 0]) if np.any(roots > 0) else 1.0)
-    Z_max = float(np.max(roots[roots > 0]) if np.any(roots > 0) else 1.0)
+    Z_min = float(np.min(valid))
+    Z_max = float(np.max(valid))
 
     return Z_min, Z_max
 
@@ -190,23 +191,20 @@ def fugacity_coefficient(
     return np.exp(ln_phi)
 
 
-def kvalue(T: float, P: float, x: np.ndarray) -> np.ndarray:
-    """Compute K-values = φ_L / φ_V for all species.
+def kvalue(
+    T: float, P: float, x: np.ndarray, y: np.ndarray | None = None
+) -> np.ndarray:
+    """Compute K-values = φ_L(T, P, x) / φ_V(T, P, y) for all species.
 
-    Uses the PR EOS to compute fugacity coefficients in both phases.
-    The VLE condition y_i * φ_V_i = x_i * φ_L_i gives K_i = φ_L_i / φ_V_i.
+    Uses the PR EOS to compute fugacity coefficients in both phases, retaining
+    the exact infinite-dilution ratio for trace species instead of clamping to 1.
     """
+    y_use = x if y is None else y
     phi_L = fugacity_coefficient(T, P, x, phase="liquid")
-    phi_V = fugacity_coefficient(T, P, x, phase="vapor")
+    phi_V = fugacity_coefficient(T, P, y_use, phase="vapor")
 
-    K = np.zeros(N_SPECIES)
-    for i in range(N_SPECIES):
-        if x[i] > 1e-15:
-            K[i] = phi_L[i] / (phi_V[i] + 1e-30)
-        else:
-            K[i] = 1.0
-
-    K = np.where(K > 0, K, 0.01)
-    K = np.where(K < 100, K, 100.0)
+    K = phi_L / np.maximum(phi_V, 1e-30)
+    K = np.where(np.isfinite(K) & (K > 0), K, 0.01)
+    K = np.clip(K, 1e-6, 1e4)
 
     return K

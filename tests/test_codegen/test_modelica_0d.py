@@ -119,6 +119,76 @@ class TestOverrideGeneration:
         assert re.search(r"CD1\.T_top=20\.\d+", txt)
         assert re.search(r"CD1\.T_bottom=22\.\d+", txt)
 
+    # ------------------------------------------------------------------
+    # tau 必须由物理量导出：tau = inventory.total_grams / (Σm_top + Σm_bottom)
+    # 单位 g / (g/h) = h。下面两组期望值由夹具**独立算出**，不是从被测函数抄的。
+    #
+    # 背景：两个结果文件的 inventory 位置不一致 —— ISS-I 放在
+    # ``columns.CDn.actual_results.inventory``，ISS-O 放在 ``columns.CDn.inventory``。
+    # 生成器此前只查 actual_results，于是 ISS-O 三座塔静默退回模型默认值
+    # tau = 1.0（Generic_ISS.Column_0D_6 的 parameter 默认值），而
+    # ``test_tau_and_masses_are_positive_and_finite`` 只断言 tau > 0，
+    # 1.0 自然通过 —— 门太弱，抓不住。
+    # ------------------------------------------------------------------
+    ISSI_TAU_EXPECTED = {
+        "CD1": 0.04880220,
+        "CD2": 0.04473963,
+        "CD3": 0.40223600,
+        "CD4": 0.00070627,
+    }
+    ISSO_TAU_EXPECTED = {
+        "CD1": 0.04344802,
+        "CD2": 0.16465675,
+        "CD3": 0.92180902,
+    }
+
+    @staticmethod
+    def _tau_of(txt: str, col: str) -> float:
+        m = re.search(rf"^{col}\.tau=([0-9.eE+-]+)$", txt, re.MULTILINE)
+        assert m, f"{col}.tau not found in override text"
+        return float(m.group(1))
+
+    @pytest.mark.parametrize(("col", "expected"), sorted(ISSO_TAU_EXPECTED.items()))
+    def test_isso_tau_derived_from_column_level_inventory(
+        self, isso_results, col, expected
+    ):
+        """ISS-O 的 inventory 在列顶层，必须仍能算出物理 tau。
+
+        判别性：修复前这三座塔的 tau 恒为默认值 1.0；CD1 期望 0.0434、
+        CD2 期望 0.1647，与 1.0 相差一个量级以上，必然失败。
+        """
+        txt = generate_override_from_results(isso_results)
+        got = self._tau_of(txt, col)
+        assert abs(got - expected) < 1e-6, (
+            f"{col}.tau={got} != physical expectation {expected}; if got == 1.0 "
+            f"then columns.{col}.inventory was not resolved and the generator "
+            "silently fell back to the model default tau"
+        )
+
+    @pytest.mark.parametrize(("col", "expected"), sorted(ISSI_TAU_EXPECTED.items()))
+    def test_issi_tau_values_unchanged(self, issi_results, col, expected):
+        """回归锁：ISS-I 的 tau 由 actual_results.inventory 导出，本不应受改动影响。"""
+        txt = generate_override_from_results(issi_results)
+        got = self._tau_of(txt, col)
+        assert abs(got - expected) < 1e-6, f"{col}.tau={got} != {expected}"
+
+    def test_tau_falls_back_to_one_only_without_inventory(self):
+        """控制例：没有任何 inventory 数据时才允许退回 1.0，且不得凭空造数。
+
+        这条保证修复不会把「有数据的算错」换成「没数据也想当然」。
+        """
+        col_data = {
+            "actual_results": {
+                "top_flow_mol_h": 10.0,
+                "bottom_flow_mol_h": 10.0,
+                "top_composition": {"D2": 1.0},
+                "bottom_composition": {"T2": 1.0},
+                "temperatures": {"top_K": 20.0, "bottom_K": 25.0},
+            }
+        }
+        txt = generate_override_from_results({"columns": {"CD1": col_data}})
+        assert self._tau_of(txt, "CD1") == pytest.approx(1.0)
+
     def test_tau_and_masses_are_positive_and_finite(self, issi_results):
         txt = generate_override_from_results(issi_results)
         for line in txt.splitlines():

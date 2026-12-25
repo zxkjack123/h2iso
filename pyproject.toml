@@ -85,3 +85,7 @@ markers = [
     "benchmark: performance regression benchmark (run with `pytest tests/benchmark`)",
 ]
 addopts = "--benchmark-disable --ignore=tests/benchmark --ignore=tests/e2e"
+# A test that starts passing is a fact that needs a decision, not a green tick.
+# Without this, an xfail whose strict= was forgotten passes silently forever,
+# which is the same pathology as a fail-open skip (AGENTS rule 22 ①).
+xfail_strict = true

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +40,7 @@ class ColumnConfig:
     HETP_m: float = 0.05
     condenser_volume_m3: float = 1.0e-3
     reboiler_volume_m3: float = 2.0e-4
+    vapor_feed_reference_K: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -104,7 +106,7 @@ def load_flowsheet(path: str | Path) -> FlowsheetConfig:
     FlowsheetConfig
     """
     path = Path(path)
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
     # Parse feeds
@@ -114,6 +116,16 @@ def load_flowsheet(path: str | Path) -> FlowsheetConfig:
         comp_dict = fdata.get("composition_mole_fraction", {})
         for i, sp in enumerate(SPECIES_ORDER):
             comp[i] = comp_dict.get(sp, 0.0)
+        unknown = sorted(set(comp_dict) - set(SPECIES_ORDER))
+        if unknown:
+            warnings.warn(
+                f"feed '{name}': composition contains species outside the "
+                f"6-isotope core {unknown}; they are ignored here. Handle "
+                "impurities via h2iso.impurities (disposition layer) or "
+                "pre-process the feed composition.",
+                UserWarning,
+                stacklevel=2,
+            )
         # Normalize
         s = comp.sum()
         if s > 0:
@@ -149,6 +161,7 @@ def load_flowsheet(path: str | Path) -> FlowsheetConfig:
                 HETP_m=cdata.get("HETP_m", 0.05),
                 condenser_volume_m3=cdata.get("condenser_volume_m3", 1.0e-3),
                 reboiler_volume_m3=cdata.get("reboiler_volume_m3", 2.0e-4),
+                vapor_feed_reference_K=cdata.get("vapor_feed_reference_K", {}),
             )
         )
 

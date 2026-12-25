@@ -17,7 +17,7 @@ L2 (steady-state MESH) layers of the tricys multi-fidelity distillation framewor
   - `flowsheet/` — Multi-column flowsheet sequential-modular solver + parameter sweep
   - `codegen/` — Modelica initialization export for tricys dynamic models
   - `data/` — Parameter JSON files (Souers coefficients, BIPs, schemas)
-  - `cli.py` — CLI entry point (`h2iso flash/column/flowsheet/sweep/export`)
+  - `cli.py` — CLI entry point (`h2iso flash/column/flowsheet/sweep/export/inventory/purify/impurity`)
 - `tests/` — Test suite (unit, property-based, benchmark, e2e)
 - `docs/` — MkDocs Material documentation
 - `.github/` — CI workflows, plans, reviews

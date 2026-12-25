@@ -11,6 +11,7 @@ from h2iso.equilibrator.exchange import atom_fractions, equilibrium_composition
 from h2iso.flowsheet.stream import Stream, stream_mix
 from h2iso.mesh.column import Column, ColumnSpec, FeedSpec
 from h2iso.mesh.continuation import ContinuationSolver
+from h2iso.mesh.enthalpy import liquid_enthalpy_numeric, vapor_enthalpy_numeric
 from h2iso.species import N_SPECIES
 
 _PRESSURE_CHANGER_MODES = ("throttle", "pump", "compressor")
@@ -71,6 +72,10 @@ class ColumnUnit(UnitOp):
     feed_stages: list[int] | None = None
     continuation_substeps: int = 0
     eos: str = "souers"
+    pressure_ends: tuple[float, float] | None = None
+    # Opt-in superheated vapor feeds, by inlet name. Values are estimated local
+    # saturation temperatures (K). No implied thermal recovery or precooling.
+    vapor_feed_reference_K: dict[str, float] = field(default_factory=dict)
 
     def solve(self, inputs: dict[str, Stream]) -> dict[str, Stream]:
         """Solve column with given feed streams.
@@ -113,6 +118,20 @@ class ColumnUnit(UnitOp):
             )
             for i in range(len(feed_streams))
         ]
+        for name, ref_T in self.vapor_feed_reference_K.items():
+            if name not in inputs or not np.isfinite(ref_T) or ref_T <= 0:
+                raise ValueError(f"Invalid vapor feed reference {name!r}: {ref_T}")
+        for (name, stream), feed in zip(inputs.items(), feeds):
+            if name in self.vapor_feed_reference_K:
+                t_sat = self.vapor_feed_reference_K[name]
+                z = stream.composition
+                h_v = vapor_enthalpy_numeric(t_sat, z)
+                latent = h_v - liquid_enthalpy_numeric(t_sat, z)
+                if latent <= 0 or not np.isfinite(latent):
+                    raise ValueError(f"Invalid latent enthalpy on {name}")
+                feed.quality = (
+                    h_v - vapor_enthalpy_numeric(stream.temperature, z)
+                ) / latent
 
         total_flow = sum(f.flow for f in feeds)
         z_avg = np.zeros(N_SPECIES)
@@ -126,9 +145,11 @@ class ColumnUnit(UnitOp):
             feed_flow=total_flow,
             feed_composition=z_avg,
             pressure=self.pressure,
+            pressure_ends=self.pressure_ends,
             reflux_ratio=self.reflux_ratio,
             distillate_to_feed=self.distillate_to_feed,
             feeds=feeds if len(feeds) > 1 else None,
+            feed_quality=feeds[0].quality,
             eos=self.eos,
         )
 
@@ -154,14 +175,19 @@ class ColumnUnit(UnitOp):
                 feed_flow=total_flow,
                 feed_composition=z_avg,
                 pressure=self.pressure,
+                pressure_ends=self.pressure_ends,
                 reflux_ratio=self.reflux_ratio,
                 distillate_to_feed=self.distillate_to_feed,
                 feeds=base_feeds,
+                feed_quality=feeds[0].quality,
                 eos=self.eos,
             )
             solver = ContinuationSolver()
             solver.add_step(
-                "N", target=self.n_stages, n_substeps=self.continuation_substeps
+                "N",
+                target=self.n_stages,
+                n_substeps=self.continuation_substeps,
+                target_spec=spec,
             )
             cont_result = solver.solve(base_spec)
             result = cont_result.final
@@ -188,14 +214,14 @@ class ColumnUnit(UnitOp):
                 flow=D_flow,
                 composition=result.x_profile[0],
                 temperature=result.T_profile[0],
-                pressure=self.pressure,
+                pressure=self.pressure_ends[0] if self.pressure_ends else self.pressure,
                 phase="liquid",
             ),
             "bottoms": Stream(
                 flow=B_flow,
                 composition=result.x_profile[-1],
                 temperature=result.T_profile[-1],
-                pressure=self.pressure,
+                pressure=self.pressure_ends[1] if self.pressure_ends else self.pressure,
                 phase="liquid",
             ),
         }

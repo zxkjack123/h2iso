@@ -16,16 +16,19 @@ Column configuration:
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 from h2iso._casadi import ca
+from h2iso.mesh.efficiency import EfficiencySpec
 from h2iso.mesh.enthalpy import (
     liquid_enthalpy_numeric,
     vapor_enthalpy_numeric,
 )
+from h2iso.mesh.geometry import ColumnGeometry
 from h2iso.species import N_SPECIES, SPECIES_ORDER
 from h2iso.vle.souers import pvap_sx
 
@@ -53,7 +56,19 @@ class ColumnSpec:
     distillate_to_feed: float  # D/F
     feed_quality: float = 1.0  # q=1 saturated liquid (legacy single-feed)
     feeds: list[FeedSpec] | None = None  # Multi-feed list (overrides legacy fields)
-    eos: str = "souers"  # "souers" (default) or "peng-robinson"
+    eos: str = "souers"  # "souers" (default), "peng-robinson", or "wang2022"
+    geometry: ColumnGeometry | None = None  # real hardware (holdup / HETP use)
+    efficiency: EfficiencySpec | None = None  # stage efficiency; None = ideal stages
+    pressure_ends: tuple[float, float] | None = (
+        None  # (top_Pa, bottom_Pa) linear profile
+    )
+
+    def stage_pressures(self) -> np.ndarray:
+        """Return stage-by-stage pressure array (Pa), uniform or linearly interpolated."""
+        top, bottom = self.pressure_ends or (self.pressure, self.pressure)
+        if not (np.isfinite(top) and np.isfinite(bottom) and min(top, bottom) > 0):
+            raise ValueError("Column pressures must be finite and positive")
+        return np.linspace(top, bottom, self.n_stages)
 
     def __post_init__(self):
         if self.n_stages < 2:
@@ -76,12 +91,144 @@ class ColumnSpec:
                     f"1..{self.n_stages}; an out-of-range feed would be "
                     "silently ignored"
                 )
+        if self.geometry is not None:
+            self.geometry.validate()
+        if self.efficiency is not None:
+            # Validate shape/values eagerly so errors surface at construction,
+            # not inside the NLP assembly.
+            self.efficiency.to_matrix(self.n_stages, N_SPECIES)
 
     def _feed_stages(self) -> list[int]:
         """Stages of the feeds actually consumed (mirrors ``Column._get_feeds``)."""
         if self.feeds is not None:
             return [f.stage for f in self.feeds]
         return [self.feed_stage]
+
+
+_CONVERGED_STATUSES = (
+    "Solve_Succeeded",
+    "Solved_To_Acceptable_Level",
+    "Feasible_Point_Found",
+)
+
+
+def _convergence_info(stats: dict) -> dict:
+    """Build the ``convergence_info`` dict recorded on a :class:`ColumnResult`.
+
+    A column that did not converge still returns a result object with a
+    (possibly meaningless) profile, so callers must branch on this dict.  In
+    particular, tests that assert physical properties of the profile have
+    historically guarded themselves with
+    ``if not success: pytest.skip(...)`` — which turned a solver failure into
+    a green suite.  The fix is on the test side (assert, do not skip); this
+    helper only makes sure the dict carries the solver's own status string so
+    a failing assertion can name it.
+    """
+    status = stats.get("return_status", "unknown")
+    return {
+        "status": status,
+        "iterations": stats.get("iter_count", -1),
+        "success": status in _CONVERGED_STATUSES,
+    }
+
+
+class NonNegativityClipWarning(UserWarning):
+    """The solver exit clamp had to repair negative mole fractions."""
+
+
+@dataclass(frozen=True)
+class ClipStats:
+    """How much of one composition matrix was clamped at the solver exit.
+
+    All fields are zero when the solver respected the ``x, y >= 0`` bounds,
+    which is the "nothing was repaired" case.  A non-empty record means the
+    delivered profile differs from the raw solver output at those entries.
+    """
+
+    clipped_count: int = 0  # number of components negative before the clamp
+    max_deficit: float = 0.0  # largest |negative value| before the clamp
+    affected_rows: int = 0  # stage rows holding >= 1 clamped component
+
+
+def _clip_nonnegative(profile: np.ndarray) -> tuple[np.ndarray, ClipStats]:
+    """Clamp negative mole fractions to ``0.0`` and report what was clamped.
+
+    IPOPT's bound handling lets a *converged* solution sit a hair below the
+    ``>= 0`` bound: ``ipopt.bound_relax_factor`` relaxes the bound by a
+    relative amount (default 1e-8) and ``constr_viol_tol`` (default 1e-4)
+    accepts that much constraint violation outright.  The resulting
+    ``-1e-14 .. -1e-6`` entries are physically impossible and poison every
+    downstream ``log(x)`` / activity-coefficient / holdup / inventory
+    integral, so the delivered profile is clamped here.
+
+    The clamp is deliberately visible rather than silent: the counts and the
+    largest deficit are returned so :class:`ColumnResult` can record them and
+    the caller can be warned.  Convergence is *not* re-judged on the clamped
+    array — this runs after the solver has already reported its status, so a
+    non-converged solve keeps reporting as non-converged.
+
+    Returns
+    -------
+    tuple[ndarray, ClipStats]
+        The clamped copy (the input is never modified in place) and the
+        record of what the clamp changed.
+    """
+    arr = np.asarray(profile, dtype=float)
+    negative = arr < 0.0
+    count = int(negative.sum())
+    if count == 0:
+        return arr, ClipStats()
+    return (
+        np.where(negative, 0.0, arr),
+        ClipStats(
+            clipped_count=count,
+            max_deficit=-float(arr.min()),
+            affected_rows=int(negative.any(axis=1).sum()),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class NonNegativityClip:
+    """Record of the non-negativity clamp applied to the delivered profiles."""
+
+    x: ClipStats = field(default_factory=ClipStats)  # x_profile
+    y: ClipStats = field(default_factory=ClipStats)  # y_profile
+
+    @property
+    def clipped_count(self) -> int:
+        """Total negative components clamped across x and y."""
+        return self.x.clipped_count + self.y.clipped_count
+
+    @property
+    def max_deficit(self) -> float:
+        """Largest |negative value| seen before the clamp."""
+        return max(self.x.max_deficit, self.y.max_deficit)
+
+    @property
+    def affected_rows(self) -> int:
+        """Stage rows touched by the clamp (x rows + y rows)."""
+        return self.x.affected_rows + self.y.affected_rows
+
+
+def _clamp_profiles(
+    x_profile: np.ndarray, y_profile: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, NonNegativityClip]:
+    """Clamp both composition matrices, warning once if anything was clamped."""
+    x_clamped, x_stats = _clip_nonnegative(x_profile)
+    y_clamped, y_stats = _clip_nonnegative(y_profile)
+    clip = NonNegativityClip(x=x_stats, y=y_stats)
+    if clip.clipped_count:  # no warning when nothing was repaired
+        warnings.warn(
+            f"column solution carries {clip.clipped_count} negative mole "
+            f"fraction(s) (max deficit {clip.max_deficit:.3e}, "
+            f"{clip.affected_rows} stage row(s)); clamped to 0.0 "
+            f"[x: {x_stats.clipped_count} in {x_stats.affected_rows} row(s), "
+            f"y: {y_stats.clipped_count} in {y_stats.affected_rows} row(s)]",
+            NonNegativityClipWarning,
+            stacklevel=3,
+        )
+    return x_clamped, y_clamped, clip
 
 
 @dataclass
@@ -96,6 +243,11 @@ class ColumnResult:
     condenser_duty: float  # W (negative = cooling)
     reboiler_duty: float  # W (positive = heating)
     convergence_info: dict = field(default_factory=dict)
+    nonnegativity_clip: NonNegativityClip = field(default_factory=NonNegativityClip)
+    # Optional extras (None unless computed / specified):
+    holdup_l_profile: np.ndarray | None = None  # (N,) liquid holdup [mol/stage]
+    holdup_v_profile: np.ndarray | None = None  # (N,) vapor holdup [mol/stage]
+    murphree_eff: np.ndarray | None = None  # (N, Nc) applied stage efficiencies
 
 
 class Column:
@@ -151,6 +303,7 @@ class Column:
                 feed_j = f.stage - 1  # 0-indexed
                 if j >= feed_j:
                     L[j] += f.quality * f.flow
+                if j > feed_j:
                     V[j] -= (1 - f.quality) * f.flow
 
         # Special: V[0] = 0 for total condenser (no vapor leaves)
@@ -158,6 +311,9 @@ class Column:
         # L[N-1] represents B (bottoms product flow)
         B = F_total - D
         L[-1] = B
+
+        if np.any(V[1:] < 0) or np.any(L < 0):
+            raise ValueError("CMO assumptions imply a negative internal flow")
 
         return L, V
 
@@ -169,7 +325,11 @@ class Column:
         N = self.N
         Nc = self.Nc
         spec = self.spec
-        P = spec.pressure
+        pressures = spec.stage_pressures()
+        if spec.eos == "wang2022":
+            from h2iso.vle.wang2022 import pvap_sx as saturation_pressure
+        else:
+            saturation_pressure = pvap_sx
         feeds = self._get_feeds()
         F_total = self._total_feed_flow()
         D = spec.distillate_to_feed * F_total
@@ -189,6 +349,12 @@ class Column:
             feed_map.setdefault(j, []).append((f.flow, f.composition))
 
         L, V = self._compute_flows()
+
+        # Stage-efficiency matrix; None reproduces the ideal-stage equilibrium
+        # constraints exactly (backward compatible).
+        eff_matrix = None
+        if spec.efficiency is not None:
+            eff_matrix = spec.efficiency.to_matrix(N, Nc)
 
         # Decision variables per stage: T(1) + x(6) + y(6) = 13
         n_vars_per_stage = 1 + Nc + Nc  # 13
@@ -261,6 +427,7 @@ class Column:
 
         for j in range(N):
             # --- Equilibrium ---
+            P = pressures[j]
             if j == 0:
                 # Total condenser: x_0 = y_0 (saturated liquid = vapor composition)
                 for i in range(Nc):
@@ -268,11 +435,27 @@ class Column:
                     lbg.append(0.0)
                     ubg.append(0.0)
             else:
-                # VLE: y_j = K_j * x_j where K = Psat/P (modified Raoult)
+                # VLE: y_j = K_j * x_j where K = Psat/P (modified Raoult).
+                # With an EfficiencySpec the constraint is modified (see
+                # h2iso.mesh.efficiency): Murphree uses the vapour entering
+                # from below (y_{j+1}); vaporization scales K.
                 for i, sp in enumerate(SPECIES_ORDER):
-                    Psat_i = pvap_sx(T_vars[j], sp)
+                    Psat_i = saturation_pressure(T_vars[j], sp)
                     K_i = Psat_i / P
-                    g.append(y_vars[j][i] - K_i * x_vars[j][i])
+                    if eff_matrix is None:
+                        g.append(y_vars[j][i] - K_i * x_vars[j][i])
+                    elif spec.efficiency.mode == "vaporization":
+                        g.append(y_vars[j][i] - eff_matrix[j, i] * K_i * x_vars[j][i])
+                    elif j == N - 1:
+                        # Reboiler: no entering vapour; kept as an equilibrium
+                        # stage (standard practice).
+                        g.append(y_vars[j][i] - K_i * x_vars[j][i])
+                    else:
+                        y_in = y_vars[j + 1][i]
+                        E = eff_matrix[j, i]
+                        g.append(
+                            y_vars[j][i] - (y_in + E * (K_i * x_vars[j][i] - y_in))
+                        )
                     lbg.append(0.0)
                     ubg.append(0.0)
 
@@ -286,7 +469,7 @@ class Column:
                 # This constrains T_0 (replaces redundant sum(y_0)=1)
                 bp_sum = ca.SX(0)
                 for i, sp in enumerate(SPECIES_ORDER):
-                    Psat_i = pvap_sx(T_vars[0], sp)
+                    Psat_i = saturation_pressure(T_vars[0], sp)
                     bp_sum = bp_sum + (Psat_i / P) * x_vars[0][i]
                 g.append(bp_sum - 1.0)
                 lbg.append(0.0)
@@ -381,6 +564,12 @@ class Column:
         ColumnResult
         """
         if self.spec.eos == "peng-robinson":
+            if self.spec.efficiency is not None:
+                raise NotImplementedError(
+                    "efficiency models are only implemented for the default "
+                    "CasADi solver; the peng-robinson ColumnPR path assumes "
+                    "ideal equilibrium stages"
+                )
             pr_solver = ColumnPR(self.spec)
             return pr_solver.solve()
 
@@ -401,7 +590,26 @@ class Column:
         w_opt = np.array(sol["x"]).flatten()
         stats = solver.stats()
 
-        return self._extract_result(w_opt, stats)
+        result = self._extract_result(w_opt, stats)
+        return self._attach_holdup(result)
+
+    def _attach_holdup(self, result: ColumnResult) -> ColumnResult:
+        """Populate per-stage holdup when a geometry is attached to the spec.
+
+        Uses :mod:`h2iso.mesh.holdup` (tray or packed correlations,
+        selected by ``geometry.column_type``); leaves the profiles as
+        ``None`` when no geometry is given (historical behaviour).
+        """
+        if self.spec.geometry is None:
+            return result
+        from h2iso.mesh.holdup import evaluate_column_holdup
+
+        hol = evaluate_column_holdup(
+            result, self.spec.geometry, pressure=self.spec.pressure
+        )
+        result.holdup_l_profile = hol.liquid_mol_per_stage
+        result.holdup_v_profile = hol.vapor_mol_per_stage
+        return result
 
     def _extract_result(self, w_opt: np.ndarray, stats: dict) -> ColumnResult:
         """Extract profiles from flat solution vector."""
@@ -419,6 +627,12 @@ class Column:
             x_prof[j, :] = w_opt[offset + 1 : offset + 1 + Nc]
             y_prof[j, :] = w_opt[offset + 1 + Nc : offset + 1 + 2 * Nc]
 
+        # Solver exit clamp: IPOPT may leave components a hair below zero.
+        # Applied before the duties so the enthalpy calls see exactly the
+        # composition that is delivered (and the convergence status, already
+        # read from ``stats``, is *not* recomputed here).
+        x_prof, y_prof, clip = _clamp_profiles(x_prof, y_prof)
+
         L, V = self._compute_flows()
 
         # Compute heat duties from enthalpy differences
@@ -433,6 +647,10 @@ class Column:
         H_V_bot = vapor_enthalpy_numeric(T_prof[-1], x_bot)
         Q_reb = V[-1] * (H_V_bot - H_L_bot) / 3600.0  # W
 
+        murphree_eff = None
+        if self.spec.efficiency is not None and self.spec.efficiency.mode == "murphree":
+            murphree_eff = self.spec.efficiency.to_matrix(N, Nc)
+
         return ColumnResult(
             T_profile=T_prof,
             x_profile=x_prof,
@@ -441,16 +659,9 @@ class Column:
             V_profile=V,
             condenser_duty=Q_cond,
             reboiler_duty=Q_reb,
-            convergence_info={
-                "status": stats.get("return_status", "unknown"),
-                "iterations": stats.get("iter_count", -1),
-                "success": stats.get("return_status")
-                in (
-                    "Solve_Succeeded",
-                    "Solved_To_Acceptable_Level",
-                    "Feasible_Point_Found",
-                ),
-            },
+            convergence_info=_convergence_info(stats),
+            nonnegativity_clip=clip,
+            murphree_eff=murphree_eff,
         )
 
 
@@ -477,36 +688,25 @@ class ColumnPR:
         self.P = spec.pressure
         self.R = spec.reflux_ratio
         self.DF = spec.distillate_to_feed
-        self.F = spec.feed_flow  # total feed mol/h
-        self.z = np.asarray(spec.feed_composition, dtype=float)
-        self.z = self.z / self.z.sum()
-        self.Nf = spec.feed_stage - 1  # 0-indexed
+        column = Column(spec)
+        self.F = column._total_feed_flow()  # total feed mol/h across all feeds
+        self.feed_rhs = np.zeros((self.N, self.Nc))
+        for f in column._get_feeds():
+            self.feed_rhs[f.stage - 1] += f.flow * f.composition
+        self.pressures = spec.stage_pressures()
 
         D = self.DF * self.F
         self.B = self.F - D  # bottoms flow
-        L_R = self.R * D  # reflux liquid
-        V_T = D + L_R  # top vapor
-
-        # CMO assumption
-        self.L = np.zeros(self.N)
-        self.V = np.zeros(self.N)
-        for j in range(self.N):
-            if j < self.Nf:
-                self.L[j] = L_R
-                self.V[j] = V_T
-            else:
-                self.L[j] = L_R + self.F
-                self.V[j] = V_T
+        # Reuse Column._compute_flows() for multi-feed CMO consistency
+        # (already enforces V[0] = 0.0 for total condenser and L[-1] = B).
+        self.L, self.V = column._compute_flows()
 
     def solve(self) -> ColumnResult:
         from h2iso.mesh.enthalpy import liquid_enthalpy_numeric, vapor_enthalpy_numeric
         from h2iso.vle.quantum import fugacity_correction
 
         N = self.N
-        P = self.P
         F = self.F
-        z = self.z
-        Nf = self.Nf
         L = self.L
         V = self.V
         D = self.DF * F
@@ -515,8 +715,10 @@ class ColumnPR:
         # Initial T profile: linear from feed T to reboiler T
         T = np.linspace(23.0, 25.0, N)
 
-        # Initial x: uniform for first iteration, then updated
+        # Initial x, y: uniform for first iteration, then updated
         x_current = np.tile(np.ones(self.Nc) / self.Nc, (N, 1))
+        y_current = x_current.copy()
+        x_prev = None  # last iterate; nothing to compare against on pass 1
 
         for it in range(self.max_iter):
             # --- Step 1: Compute K-values (PR or Souers) ---
@@ -525,7 +727,9 @@ class ColumnPR:
                 from h2iso.vle.peng_robinson import kvalue as k_pr
 
                 for j in range(N):
-                    K_matrix[j, :] = k_pr(T[j], P, x_current[j])
+                    K_matrix[j, :] = k_pr(
+                        T[j], self.pressures[j], x_current[j], y=y_current[j]
+                    )
             else:
                 from h2iso.vle.souers import pvap
 
@@ -533,40 +737,50 @@ class ColumnPR:
                     for i, sp in enumerate(SPECIES_ORDER):
                         Psat = pvap(T[j], sp)
                         phi_corr = fugacity_correction(T[j], sp)
-                        K_matrix[j, i] = Psat * phi_corr / P
+                        K_matrix[j, i] = Psat * phi_corr / self.pressures[j]
 
             # --- Step 2: Tridiagonal solve for liquid composition x ---
+            #
+            # Row j of the component balance (total condenser on stage 1,
+            # partial reboiler on stage N):
+            #
+            #   L[j-1]*x[j-1] - (L[j] + V[j]*K[j])*x[j] + V[j+1]*K[j+1]*x[j+1]
+            #       = -F_j*z_j  (feeds on stage j)
+            #
+            # _tridiag_solve expects (sub, diag, sup, rhs): sub[j] multiplies
+            # x[j-1], sup[j] multiplies x[j+1].  The first row has no sub
+            # entry and the last row has no sup entry; Thomas never reads
+            # sub[0] or sup[N-1], so filling them with each other's values
+            # silently drops the only off-diagonal term of both end rows --
+            # and both end compositions then fall back to the uniform
+            # placeholder after normalisation.
             x_new = np.zeros((N, self.Nc))
             for i in range(self.Nc):
                 K = K_matrix[:, i]
-                A_j = np.zeros(N)
-                B_j = np.zeros(N)
-                C_j = np.zeros(N)
-                d_j = np.zeros(N)
+                sub_j = np.zeros(N)  # multiplies x[j-1]
+                diag_j = np.zeros(N)
+                sup_j = np.zeros(N)  # multiplies x[j+1]
+                d_j = -self.feed_rhs[:, i]
 
                 for j in range(N):
                     if j == 0:  # condenser
-                        A_j[j] = V[1] * K[1]
-                        B_j[j] = -(L[0] + D)
-                        C_j[j] = 0.0
-                        d_j[j] = 0.0
+                        sub_j[j] = 0.0  # no x[-1]
+                        diag_j[j] = -(L[0] + D)
+                        sup_j[j] = V[1] * K[1]
                     elif j < N - 1:
-                        A_j[j] = V[j + 1] * K[j + 1]
-                        B_j[j] = -(L[j] + V[j] * K[j])
-                        C_j[j] = L[j - 1] if j == 0 else L[j - 1]
-                        d_j[j] = 0.0
-                        if j == Nf:
-                            d_j[j] = -F * z[i]
+                        sub_j[j] = L[j - 1]
+                        diag_j[j] = -(L[j] + V[j] * K[j])
+                        sup_j[j] = V[j + 1] * K[j + 1]
                     else:  # reboiler
-                        A_j[j] = 0.0
-                        B_j[j] = -(V[j] * K[j] + B)
-                        C_j[j] = L[j - 1]
-                        d_j[j] = 0.0
+                        sub_j[j] = L[j - 1]
+                        diag_j[j] = -(V[j] * K[j] + B)
+                        sup_j[j] = 0.0  # no x[N]
 
                 # Thomas algorithm
-                x_new[:, i] = _tridiag_solve(A_j, B_j, C_j, d_j)
+                x_new[:, i] = _tridiag_solve(sub_j, diag_j, sup_j, d_j)
 
-            # Normalize x per stage
+            # Clamp negative numerical noise and normalize x per stage
+            x_new = np.maximum(x_new, 0.0)
             for j in range(N):
                 s = x_new[j].sum()
                 if s > 0:
@@ -574,21 +788,31 @@ class ColumnPR:
                 else:
                     x_new[j] = np.ones(self.Nc) / self.Nc
 
-            # Update current x for next iteration's K-value computation
+            # Update current x and vapor composition y for next iteration's K-value
             x_current = x_new.copy()
+            y_new = K_matrix * x_new
+            y_sums = y_new.sum(axis=1, keepdims=True)
+            y_current = np.where(
+                y_sums > 1e-30, y_new / np.maximum(y_sums, 1e-30), x_new
+            )
 
             # --- Step 3: Bubble-point temperature update ---
             T_new = np.zeros(N)
             for j in range(N):
                 x_j = x_new[j]
-                # Solve Σ K_i(T) * x_i = 1 for T
-                T_new[j] = _bubble_temperature(T[j], x_j, P, self.spec.eos, K_matrix[j])
+                # Solve Σ K_i(T, x_j) * x_j,i = 1 for T, with this stage's
+                # composition (not an average or a placeholder).
+                T_new[j] = _bubble_temperature(
+                    T[j], x_j, self.pressures[j], self.spec.eos
+                )
 
             # --- Step 4: Check convergence ---
             dT = np.abs(T - T_new).max()
-            dx = np.abs(x_new - self._x if hasattr(self, "_x") else x_new).max()
+            # Compare against the previous iterate; on the first pass there is
+            # none, so dx must not be able to report "already converged".
+            dx = np.inf if x_prev is None else np.abs(x_new - x_prev).max()
             T = T_new
-            self._x = x_new.copy()
+            x_prev = x_new
 
             if dT < self.tol and dx < self.tol:
                 # Converged: compute outputs
@@ -597,6 +821,17 @@ class ColumnPR:
                 for j in range(N):
                     y_prof[j] = K_matrix[j] * x_prof[j]
                     y_prof[j] = y_prof[j] / y_prof[j].sum()
+
+                # CMO: the liquid leaving the reboiler is the bottoms product.
+                # This matches Column.solve / _compute_flows ("L[N-1]
+                # represents B"), so callers see one convention on both paths.
+                L_out = L.copy()
+                L_out[-1] = B
+
+                # Same solver-exit clamp as the CasADi path (the tridiagonal
+                # solve can hand back a small negative before normalisation;
+                # convergence above was judged on the raw iterate).
+                x_prof, y_prof, clip = _clamp_profiles(x_prof, y_prof)
 
                 # Heat duties from enthalpy
                 x_top = x_prof[0]
@@ -618,10 +853,11 @@ class ColumnPR:
                     T_profile=T,
                     x_profile=x_prof,
                     y_profile=y_prof,
-                    L_profile=L,
+                    L_profile=L_out,
                     V_profile=V,
                     condenser_duty=Q_cond,
                     reboiler_duty=Q_reb,
+                    nonnegativity_clip=clip,
                     convergence_info={
                         "status": "Converged",
                         "success": True,
@@ -630,14 +866,18 @@ class ColumnPR:
                 )
 
         # Did not converge
+        x_new, _, clip = _clamp_profiles(x_new, np.zeros((N, self.Nc)))
+        L_out = L.copy()
+        L_out[-1] = B  # same L[-1] = B convention as the converged return
         return ColumnResult(
             T_profile=T,
             x_profile=x_new,
             y_profile=np.zeros((N, self.Nc)),
-            L_profile=L,
+            L_profile=L_out,
             V_profile=V,
             condenser_duty=0.0,
             reboiler_duty=0.0,
+            nonnegativity_clip=clip,
             convergence_info={
                 "status": "Not converged",
                 "success": False,
@@ -656,7 +896,9 @@ def _tridiag_solve(a, b, c, d):
     d_prime[0] = d[0] / b[0] if abs(b[0]) > 1e-15 else 0.0
 
     for i in range(1, n):
-        denom = b[i] - a[i] * c_prime[i - 1] if i < len(c_prime) else b[i]
+        # The sub-diagonal term a[i]*c_prime[i-1] must be eliminated on every
+        # row, including the last one (where c_prime[i] is not stored).
+        denom = b[i] - a[i] * c_prime[i - 1]
         if abs(denom) < 1e-15:
             denom = 1e-15
         if i < n - 1:
@@ -671,14 +913,21 @@ def _tridiag_solve(a, b, c, d):
     return x
 
 
-def _bubble_temperature(T_guess, x, P, eos, K_old):
-    """Solve Σ K_i(T) * x_i = 1 for T using Newton iteration."""
+def _bubble_temperature(T_guess, x, P, eos):
+    """Solve Σ K_i(T, x) * x_i = 1 for T using Newton iteration.
+
+    ``x`` is the composition of the stage whose bubble point is wanted.  For
+    the PR path it must be passed to the fugacity calculation as well: K is a
+    function of the liquid composition through the mixing rules, so evaluating
+    it at a placeholder mixture solves a different equation than the one whose
+    root is being reported.
+    """
     T = T_guess
     for _ in range(10):
         if eos == "peng-robinson":
             from h2iso.vle.peng_robinson import kvalue as k_fn
 
-            K = np.asarray(k_fn(T, P, np.ones(6) / 6))
+            K = np.asarray(k_fn(T, P, x))
         else:
             from h2iso.vle.quantum import fugacity_correction
             from h2iso.vle.souers import pvap
@@ -690,7 +939,7 @@ def _bubble_temperature(T_guess, x, P, eos, K_old):
         f = np.sum(K * x) - 1.0
         dT = 0.05
         if eos == "peng-robinson":
-            K_plus = np.asarray(k_fn(T + dT, P, np.ones(6) / 6))
+            K_plus = np.asarray(k_fn(T + dT, P, x))
         else:
             K_plus = np.zeros(6)
             for i, sp in enumerate(SPECIES_ORDER):

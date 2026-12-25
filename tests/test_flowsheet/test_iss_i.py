@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from _oracles import assert_phases_normalized
 from h2iso.flowsheet.schema import FlowsheetConfig, load_flowsheet, validate_topology
 from h2iso.flowsheet.solver import SequentialModularSolver
 
@@ -84,6 +85,10 @@ class TestIssISmallSolve:
             f"ISS-I did not converge: iterations={small_result.iterations}, "
             f"residual={small_result.tear_residual:.2e}"
         )
+        for column_result in small_result.column_results.values():
+            # PR's outlet boundaries (L[-1]=B, V[0]=0) are covered in
+            # test_column_pr; here check normalization, not flow conventions.
+            assert_phases_normalized(column_result)
 
     def test_all_columns_in_results(self, small_result):
         for col_name in ("CD1", "CD2", "CD3"):
@@ -137,8 +142,12 @@ class TestIssISmallSolve:
             continuation_substeps=0,
         )
         result = solver.solve(max_iter=30, tol=1e-3)
-        if not result.converged:
-            pytest.skip("Solve did not converge — cannot check splitter")
+        assert result.converged, (
+            "ISS-I reduced flowsheet must converge; a non-convergence is a defect in\n            the tear/solver loop, not a reason to skip the splitter check\n            (AGENTS rule 22 (1))."
+            f" tear_residual: {result.tear_residual}"
+        )
+        for column_result in result.column_results.values():
+            assert_phases_normalized(column_result)
 
         cd2_bot = result.streams["CD2_bottoms"]
         e1_out = result.streams["E1_out"]
