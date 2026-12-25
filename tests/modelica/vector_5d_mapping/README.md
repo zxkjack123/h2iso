@@ -1,5 +1,9 @@
 # 全同位素 5 维原子流映射与同位素分离系统测试 (example_model.mo)
 
+**时间基准（2026-12-24）**：模型为秒制（Modelica `time` 以秒计），物理时长仍以小时表述；
+参数 `T`、`period` 等仍按小时给，模型内用 `Seconds_per_hour = 3600` 换算。
+`Modelica.Blocks.Sources.Pulse` 的 `period` 是**秒**，已写成 `10*Seconds_per_hour`。
+
 本目录用于测试与验证 **`Generic_ISS` 物理核心库** 与 **`Generic_ISS_Adapters` 多组分适配层** 在全厂聚变燃料循环模型 **`example_model.mo`** 中的集成与 5000 小时动态长周期仿真。
 
 ---
@@ -49,8 +53,8 @@ loadFile("example_model.mo");
 simulate(
   example_model.Cycle,
   startTime = 0,
-  stopTime = 5000,
-  numberOfIntervals = 500,
+  stopTime = 18000000,        // 秒制：5000 h × 3600
+  numberOfIntervals = 500,   // 段数（量纲 1），不换算 → 仍是每 10 h 一个输出点
   tolerance = 1e-6,
   method = "dassl",
   outputFormat = "csv",

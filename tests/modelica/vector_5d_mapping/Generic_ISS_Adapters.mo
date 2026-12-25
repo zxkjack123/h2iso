@@ -30,10 +30,11 @@ package Generic_ISS_Adapters
     // 实例化 6 维物理核心
     Generic_ISS.ISS_I_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real n_tep_T, n_tep_D, n_tep_H, n_tep_tot;
     Real a_tep_T, a_tep_D, a_tep_H;
@@ -129,10 +130,11 @@ package Generic_ISS_Adapters
     // 实例化 6 维物理核心
     Generic_ISS.ISS_O_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real n_wds_T, n_wds_D, n_wds_H, n_wds_tot;
     Real a_wds_T, a_wds_D, a_wds_H;
@@ -236,10 +238,11 @@ package Generic_ISS_Adapters
     // 实例化 6 组分机理核心
     Generic_ISS.ISS_I_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real n_T, n_tot;
 
@@ -313,10 +316,11 @@ package Generic_ISS_Adapters
     // 实例化 6 组分机理核心
     Generic_ISS.ISS_O_Core core;
 
-    final parameter Real MW_T = 3.016049;
-    final parameter Real MW_D = 2.014102;
-    final parameter Real MW_H = 1.007825;
-    final parameter Real MW[6] = {2.01588, 3.02204, 4.02399, 4.02820, 5.03015, 6.03210};
+    // 摩尔质量单一来源（引用内核包内的同一条记录，杜绝与内核出现两套分子量）
+    final parameter Real MW_T = Generic_ISS.MolarMassConstants.MW_T;
+    final parameter Real MW_D = Generic_ISS.MolarMassConstants.MW_D;
+    final parameter Real MW_H = Generic_ISS.MolarMassConstants.MW_H;
+    final parameter Real MW[6] = Generic_ISS.MolarMassConstants.MW;
 
     Real m_T_wds, n_wds_T, n_wds_tot;
     Real m_T_tes, n_tes_T, n_tes_tot;

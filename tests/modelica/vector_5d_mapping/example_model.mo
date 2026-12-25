@@ -1,4 +1,8 @@
 package example_model
+  // 时间基准：Modelica `time` 以秒计，本包速率参数（T、decay_loss 等）仍按小时定义，
+  // 故各库存方程的 `der` 小时制 RHS 除以本常量（与 cfedr asiPP/main 的 Constants.Seconds_per_hour 同值）。
+  constant Real Seconds_per_hour(unit="s/h") = 3600
+    "Conversion factor hours -> seconds (Modelica 'time' is in seconds)";
   model WDS
   // 输入端口：来自I_ISS的输入（5维）
     Modelica.Blocks.Interfaces.RealInput from_I_ISS[5] "来自I_ISS的输入" annotation(
@@ -29,10 +33,10 @@ package example_model
 for i in 1:5 loop
 // 根据储存量是否超过阈值，分为两种情况
       if I_total > threshold then
-        der(I[i]) = from_I_ISS[i] + from_CL[i] - (1 + nonradio_loss[i]) * (1 - threshold / I_total) * I[i] / T  - decay_loss[i] * I[i];
+        der(I[i]) = (from_I_ISS[i] + from_CL[i] - (1 + nonradio_loss[i]) * (1 - threshold / I_total) * I[i] / T  - decay_loss[i] * I[i])/Seconds_per_hour;
         outflow[i] = (1 - threshold / I_total) * I[i] / T;
       else
-        der(I[i]) = from_I_ISS[i] + from_CL[i] -  nonradio_loss[i] * I[i]/T  - decay_loss[i] * I[i];
+        der(I[i]) = (from_I_ISS[i] + from_CL[i] -  nonradio_loss[i] * I[i]/T  - decay_loss[i] * I[i])/Seconds_per_hour;
         outflow[i] = 0;
       end if;
 // 输出流分配到O_ISS
@@ -83,10 +87,10 @@ for i in 1:5 loop
 for i in 1:5 loop
 // 根据储存量是否超过阈值，分为两种情况
       if I_total > threshold then
-        der(I[i]) = from_BZ[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_BZ[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = (1 - threshold/I_total)*I[i]/T;
       else
-        der(I[i]) = from_BZ[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_BZ[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = 0;
       end if;
 // 输出流分配到ISS_O
@@ -115,7 +119,7 @@ for i in 1:5 loop
   equation
 // 计算每个维度流体的动态变化
     for i in 1:5 loop
-      der(I[i]) = from_TEP_FEP[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_TEP_FEP[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
 // 输出流分配到TEP_FCU
       outflow[i] = I[i]/T;
       to_TEP_FCU[i] = I[i]/T;
@@ -148,7 +152,7 @@ for i in 1:5 loop
   equation
 // 计算每个维度流体的动态变化
     for i in 1:5 loop
-      der(I[i]) = from_pump[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_pump[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
 // 输出流分配到SDS和TEP_IP
       to_SDS[i] = outflow[i]*to_SDS_Fraction[i];
@@ -177,7 +181,7 @@ for i in 1:5 loop
   equation
 // 计算每个维度流体的动态变化
     for i in 1:5 loop
-      der(I[i]) = from_TEP_IP[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_TEP_IP[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
 // 输出流分配到I_ISS
       outflow[i] = I[i]/T;
       to_I_ISS[i] = I[i]/T;
@@ -210,7 +214,7 @@ for i in 1:5 loop
   equation
     for i in 1:5 loop
 // 只对 T, D, H 进行计算
-      der(I[i]) = from_I_ISS[i] + from_O_ISS[i] + from_TEP_FEP[i] - (1 + nonradio_loss[i])*to_FS[i] - decay_loss[i]*I[i];
+      der(I[i]) = (from_I_ISS[i] + from_O_ISS[i] + from_TEP_FEP[i] - (1 + nonradio_loss[i])*to_FS[i] - decay_loss[i]*I[i])/Seconds_per_hour;
     end for;
     annotation(
       Diagram,
@@ -242,10 +246,10 @@ for i in 1:5 loop
 for i in 1:5 loop
 // 根据I的总和是否超过阈值，分为两种情况
       if I_total > threshold then
-        der(I[i]) = from_Plasma[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_Plasma[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = (1 - threshold/I_total)*I[i]/T;
       else
-        der(I[i]) = from_Plasma[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_Plasma[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = 0;
       end if;
 // 输出流分配到TEP_FEP
@@ -332,7 +336,7 @@ for i in 1:5 loop
   equation
 // 计算每种物质的动态变化和输出
     for i in 1:5 loop
-      der(I[i]) = from_SDS[i] - 1*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_SDS[i] - 1*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
       to_Plasma[i] = outflow[i];
     end for;
@@ -366,7 +370,7 @@ for i in 1:5 loop
   equation
 // 计算每种物质的动态变化和输出
     for i in 1:5 loop
-      der(I[i]) = from_plasma[i] + from_CL[i] + from_CPS[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_plasma[i] + from_CL[i] + from_CPS[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
       to_CL[i] = outflow[i];
     end for;
@@ -398,7 +402,7 @@ for i in 1:5 loop
   equation
 // 计算每种物质的动态变化和输出
     for i in 1:5 loop
-      der(I[i]) = from_plasma[i] + from_CL[i] + from_CPS[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_plasma[i] + from_CL[i] + from_CPS[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
       to_CL[i] = outflow[i];
     end for;
@@ -442,7 +446,7 @@ for i in 1:5 loop
   equation
 // 计算每种物质的动态变化和输出
     for i in 1:5 loop
-      der(I[i]) = from_DIV[i] + from_FW[i] + from_BZ[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = (from_DIV[i] + from_FW[i] + from_BZ[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
       to_WDS[i] = to_WDS_Fraction*outflow[i];
       to_CPS[i] = to_CPS_Fraction*(1 - to_WDS_Fraction)*outflow[i];
@@ -487,10 +491,10 @@ for i in 1:5 loop
 for i in 1:5 loop
 // 根据储存量是否超过铺底量，分为两种情况
       if I_total > threshold then
-        der(I[i]) = from_CL[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_CL[i] - (1 + nonradio_loss[i])*(1 - threshold/I_total)*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = (1 - threshold/I_total)*I[i]/T;
       else
-        der(I[i]) = from_CL[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i];
+        der(I[i]) = (from_CL[i] - nonradio_loss[i]*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
         outflow[i] = 0;
       end if;
 // 输出流分配到ISS_O、FW、DIV
@@ -529,7 +533,7 @@ for i in 1:5 loop
   equation
 // 计算每种物质的动态变化和输出
     for i in 1:5 loop
-      der(I[i]) = (if i == 1 then pulseInput*TBR else 0) + from_TES[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i];
+      der(I[i]) = ((if i == 1 then pulseInput*TBR else 0) + from_TES[i] - (1 + nonradio_loss[i])*I[i]/T - decay_loss[i]*I[i])/Seconds_per_hour;
       outflow[i] = I[i]/T;
       to_TES[i] = to_TES_Fraction*outflow[i];
       to_CL[i] = to_CL_Fraction*outflow[i];
@@ -541,7 +545,10 @@ for i in 1:5 loop
   
   model Cycle
     // 实例化脉冲信号模块
-    Modelica.Blocks.Sources.Pulse pulseSource(amplitude = 9.60984, period = 10, width = 90) annotation(
+    // 秒制：Modelica.Blocks.Sources.Pulse 的 period 是**秒**（time 基准为秒）。
+    // period = 10 迁移前按小时理解（10 h 一个周期），秒制下必须写 10*3600。
+    // width 是周期百分比（无量纲），不换算；amplitude 单位 g/h，不换算。
+    Modelica.Blocks.Sources.Pulse pulseSource(amplitude = 9.60984, period = 10*Seconds_per_hour, width = 90) annotation(
       Placement(transformation(origin = {-120, -20}, extent = {{-60, 20}, {-40, 40}})));
     // 实例化 plasma 模型
     Plasma plasma annotation(
